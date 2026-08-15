@@ -1,0 +1,31 @@
+# Build output directory
+/build/
+
+# IDE-specific files
+.vscode/
+.vs/
+
+# CMake user files
+CMakeUserPresets.json
+TMP117_Datasheet.pdf
+# Generated binary files
+*.elf
+*.bin
+*.hex
+*.map
+# Build folders
+Debug/
+Release/
+
+# Compiled objects and binaries
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+
+# OS generated files
+.DS_Store
+Thumbs.db
