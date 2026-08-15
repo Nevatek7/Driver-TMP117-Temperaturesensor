@@ -1,8 +1,11 @@
 /**
- * @file Drv_TMP117.c
- * @brief Non-blocking, platform-independent TMP117 temperature sensor driver
- *        implementation.
- *
+ ******************************************************************************
+ * @file    Drv_TMP117.c
+ * @author  JKM
+ * @brief   Non-blocking, platform-independent TMP117 temperature sensor driver
+ *          implementation.
+ * @date    2026-08-10
+ ******************************************************************************
  * @details
  * This implementation contains no hardware- or vendor-specific code. All bus
  * I/O is delegated to the non-blocking primitives supplied through
@@ -11,27 +14,25 @@
  * at `Drv_TMP117_Init()` time. The driver itself only manages register
  * semantics and a cooperative state machine. Internal helper functions
  * remain file-local to keep the public interface narrow and explicit. Public
- * behaviour is described in the corresponding header using Doxygen comments
+ * behavior is described in the corresponding header using Doxygen comments
  * intended for MISRA-aware code review and maintenance.
+ *
+ * Ported for STM32F44 ISR/async use.
+ *
+ ******************************************************************************
+ * @attention
+ *
+ * Copyright (c) 2026 JKM. All rights reserved.
+ *
+ * @note This code is compliant with MISRA C:2012 guidelines.
+ *
+ ******************************************************************************
  */
 
 #include "Drv_TMP117.h"
 
+#include <math.h>
 #include <string.h>
-
-/* -------------------------------------------------------------------------- */
-/* Module state                                                               */
-/* -------------------------------------------------------------------------- */
-
-/**
- * @brief Global pointer to the active TMP117 handle.
- * @note This global is used to provide context to the platform-invoked bus
- *       completion callbacks (see the bottom of this file). It is a known
- *       MISRA C:2012 Rule 8.9 deviation, since typical low-level interrupt
- *       APIs do not provide a user-data parameter in their callback
- *       signatures.
- */
-Tmp117_Handle_t *gp_active_handle = NULL;
 
 /* -------------------------------------------------------------------------- */
 /* Internal helpers                                                           */
@@ -46,17 +47,17 @@ Tmp117_Handle_t *gp_active_handle = NULL;
  */
 static float tmp117_raw_to_celsius(uint16_t raw)
 {
-    float temp_c;
-    int16_t signed_raw;
+	float temp_c;
+	int16_t signed_raw;
 
-    /* MISRA C:2012 Rule 10.3, 10.8: Explicit cast to signed 16-bit first
+	/* MISRA C:2012 Rule 10.3, 10.8: Explicit cast to signed 16-bit first
        to properly evaluate two's complement negative numbers */
-    signed_raw = (int16_t)raw;
+	signed_raw = (int16_t)raw;
 
-    /* MISRA C:2012 Rule 10.4: Explicit cast to float before operation */
-    temp_c = (float)signed_raw * TMP117_RESOLUTION_C;
+	/* MISRA C:2012 Rule 10.4: Explicit cast to float before operation */
+	temp_c = ((float)signed_raw) * ((float)TMP117_TEMP_LSB_CELSIUS);
 
-    return temp_c;
+	return temp_c;
 }
 
 /**
@@ -68,288 +69,301 @@ static float tmp117_raw_to_celsius(uint16_t raw)
  */
 static uint16_t tmp117_celsius_to_raw(float temp_c)
 {
-    /* MISRA C:2012 Rule 17.8: Do not modify function parameters.
+	/* MISRA C:2012 Rule 17.8: Do not modify function parameters.
        Using a local variable for the clamping logic. */
-    float clamped_temp = temp_c;
-    float raw_float;
-    uint16_t raw_uint;
+	float clamped_temp = temp_c;
+	float raw_float;
+	uint16_t raw_uint;
 
-    if (clamped_temp > TMP117_MAX_TEMP_C)
-    {
-        clamped_temp = TMP117_MAX_TEMP_C;
-    }
-    else if (clamped_temp < TMP117_MIN_TEMP_C)
-    {
-        clamped_temp = TMP117_MIN_TEMP_C;
-    }
-    else
-    {
-        /* MISRA C:2012 Rule 15.7: All if...else if constructs shall be
+	if (clamped_temp > TMP117_MAX_TEMP_C)
+	{
+		clamped_temp = TMP117_MAX_TEMP_C;
+	}
+	else if (clamped_temp < TMP117_MIN_TEMP_C)
+	{
+		clamped_temp = TMP117_MIN_TEMP_C;
+	}
+	else
+	{
+		/* MISRA C:2012 Rule 15.7: All if...else if constructs shall be
            terminated with an else statement. */
-    }
+	}
 
-    /* Convert to raw ticks */
-    raw_float = clamped_temp / TMP117_RESOLUTION_C;
+	/* Convert to raw ticks and round to nearest integer.
+	 * Without rounding, C truncates toward zero: for a negative float like
+	 * -1280.7 the cast (int16_t)(-1280.7) yields -1280, not -1281, causing
+	 * a 1-LSB error for negative sub-resolution inputs.
+	 * roundf() rounds half-away-from-zero and is correct for both signs. */
+	raw_float = roundf(clamped_temp / ((float)TMP117_TEMP_LSB_CELSIUS));
 
-    /* MISRA C:2012 Rule 10.3, 10.5, 10.8: Explicit compound casting.
+	/* MISRA C:2012 Rule 10.3, 10.5, 10.8: Explicit compound casting.
        1. Float cast to signed 16-bit to establish negative memory representation.
+          roundf() guarantees the value is integral, so no fractional part is lost.
+          Clamping above guarantees the value is in [-7040, 19200], within int16_t range.
        2. Signed 16-bit cast to unsigned 16-bit for standard I2C register storage. */
-    raw_uint = (uint16_t)((int16_t)raw_float);
+	raw_uint = (uint16_t)((int16_t)raw_float);
 
-    return raw_uint;
+	return raw_uint;
 }
 
 /** @brief Check whether a register is writable, including EEPROM-backed registers. */
 static bool tmp117_is_programmable_register(uint8_t reg)
 {
-    switch (reg)
-    {
-        case TMP117_REG_CONFIGURATION:
-        case TMP117_REG_THIGH_LIMIT:
-        case TMP117_REG_TLOW_LIMIT:
-        case TMP117_REG_EEPROM_UL:
-        case TMP117_REG_EEPROM1:
-        case TMP117_REG_EEPROM2:
-        case TMP117_REG_TEMP_OFFSET:
-        case TMP117_REG_EEPROM3:
-            return true;
+	switch (reg)
+	{
+	case TMP117_REG_CONFIGURATION:
+	case TMP117_REG_THIGH_LIMIT:
+	case TMP117_REG_TLOW_LIMIT:
+	case TMP117_REG_EEPROM_UL:
+	case TMP117_REG_EEPROM1:
+	case TMP117_REG_EEPROM2:
+	case TMP117_REG_TEMP_OFFSET:
+	case TMP117_REG_EEPROM3:
+		return true;
 
-        default:
-            return false;
-    }
+	default:
+		return false;
+	}
 }
 
 /** @brief Check whether a register is one of the non-volatile EEPROM scratch registers. */
 static bool tmp117_is_eeprom_register(uint8_t reg)
 {
-    return (bool)((TMP117_REG_EEPROM1 == reg) ||
-                  (TMP117_REG_EEPROM2 == reg) ||
-                  (TMP117_REG_EEPROM3 == reg));
+	return (bool)((TMP117_REG_EEPROM1 == reg) ||
+			(TMP117_REG_EEPROM2 == reg) ||
+			(TMP117_REG_EEPROM3 == reg));
 }
 
 /** @brief Check whether a register address is a supported TMP117 register (readable or writable). */
 static bool tmp117_is_valid_register(uint8_t reg)
 {
-    switch (reg)
-    {
-        case TMP117_REG_TEMP_RESULT:
-        case TMP117_REG_CONFIGURATION:
-        case TMP117_REG_THIGH_LIMIT:
-        case TMP117_REG_TLOW_LIMIT:
-        case TMP117_REG_EEPROM_UL:
-        case TMP117_REG_EEPROM1:
-        case TMP117_REG_EEPROM2:
-        case TMP117_REG_TEMP_OFFSET:
-        case TMP117_REG_EEPROM3:
-        case TMP117_REG_DEVICE_ID:
-            return true;
+	switch (reg)
+	{
+	case TMP117_REG_TEMP_RESULT:
+	case TMP117_REG_CONFIGURATION:
+	case TMP117_REG_THIGH_LIMIT:
+	case TMP117_REG_TLOW_LIMIT:
+	case TMP117_REG_EEPROM_UL:
+	case TMP117_REG_EEPROM1:
+	case TMP117_REG_EEPROM2:
+	case TMP117_REG_TEMP_OFFSET:
+	case TMP117_REG_EEPROM3:
+	case TMP117_REG_DEVICE_ID:
+		return true;
 
-        default:
-            return false;
-    }
+	default:
+		return false;
+	}
 }
 
 /** @brief Check whether a 7-bit address falls within the TMP117's four ADD0-strapped addresses. */
 static bool tmp117_is_valid_address(uint16_t i2c_addr)
 {
-    return (bool)((i2c_addr >= TMP117_I2C_ADDRESS_ADD0_GND) &&
-                  (i2c_addr <= TMP117_I2C_ADDRESS_ADD0_SCL));
+	return (bool)((i2c_addr >= TMP117_I2C_ADDRESS_ADD0_GND) &&
+			(i2c_addr <= TMP117_I2C_ADDRESS_ADD0_SCL));
 }
 
 /** @brief Transition the driver to `TMP117_STATUS_COMPLETE` after a successful transfer. */
 static void tmp117_mark_complete(Tmp117_Handle_t *handle)
 {
-    handle->active_op = TMP117_OP_NONE;
-    handle->state     = TMP117_STATE_IDLE;
-    handle->status    = TMP117_STATUS_COMPLETE;
+	handle->active_op = TMP117_OP_NONE;
+	handle->state     = TMP117_STATE_IDLE;
+	handle->status    = TMP117_STATUS_COMPLETE;
 }
 
 /** @brief Capture the platform-reported error code and transition the driver to `TMP117_STATUS_ERROR`. */
 static void tmp117_mark_error(Tmp117_Handle_t *handle)
 {
-    if ((NULL == handle) || (NULL == handle->hi2c))
-    {
-        return;
-    }
+	if ((NULL == handle) || (NULL == handle->hi2c))
+	{
+		return;
+	}
 
-    handle->last_error = handle->platform_api->GetError(&handle->platform_data);
-    handle->active_op  = TMP117_OP_NONE;
-    handle->state      = TMP117_STATE_ERROR;
-    handle->status     = TMP117_STATUS_ERROR;
+	if ((NULL != handle->platform_api) && (NULL != handle->platform_api->GetError))
+	{
+		handle->last_error = handle->platform_api->GetError(&handle->platform_data);
+	}
+	else
+	{
+		handle->last_error = 0U;
+	}
+	handle->active_op  = TMP117_OP_NONE;
+	handle->state      = TMP117_STATE_ERROR;
+	handle->status     = TMP117_STATUS_ERROR;
 }
 
 /** @brief Decode the alert/data-ready/EEPROM-busy flags from the cached configuration register. */
 static void tmp117_update_flags_from_config(Tmp117_Handle_t *handle)
 {
-    uint16_t config = handle->cache.config;
+	uint16_t config = handle->cache.config;
 
-    handle->cache.high_alert  = (config & TMP117_CONFIG_HIGH_ALERT) != 0U;
-    handle->cache.low_alert   = (config & TMP117_CONFIG_LOW_ALERT) != 0U;
-    handle->cache.data_ready  = (config & TMP117_CONFIG_DATA_READY) != 0U;
-    handle->cache.eeprom_busy = (config & TMP117_CONFIG_EEPROM_BUSY) != 0U;
+	handle->cache.high_alert  = (config & TMP117_CONFIG_HIGH_ALERT) != 0U;
+	handle->cache.low_alert   = (config & TMP117_CONFIG_LOW_ALERT) != 0U;
+	handle->cache.data_ready  = (config & TMP117_CONFIG_DATA_READY) != 0U;
+	handle->cache.eeprom_busy = (config & TMP117_CONFIG_EEPROM_BUSY) != 0U;
 }
 
 /** @brief Store a completed register read's value into the register cache. */
 static void tmp117_cache_register_read(Tmp117_Handle_t *handle, uint8_t reg, uint16_t value)
 {
-    switch (reg)
-    {
-        case TMP117_REG_TEMP_RESULT:
-            handle->cache.temperature_raw = value;
-            handle->cache.temperature_c   = tmp117_raw_to_celsius(value);
-            handle->cache.data_ready      = false;
-            break;
+	switch (reg)
+	{
+	case TMP117_REG_TEMP_RESULT:
+		handle->cache.temperature_raw = value;
+		handle->cache.temperature_c   = tmp117_raw_to_celsius(value);
+		handle->cache.data_ready      = false;
+		break;
 
-        case TMP117_REG_CONFIGURATION:
-            handle->cache.config = value;
-            tmp117_update_flags_from_config(handle);
-            break;
+	case TMP117_REG_CONFIGURATION:
+		handle->cache.config = value;
+		tmp117_update_flags_from_config(handle);
+		break;
 
-        case TMP117_REG_THIGH_LIMIT:
-            handle->cache.high_limit_raw = value;
-            break;
+	case TMP117_REG_THIGH_LIMIT:
+		handle->cache.high_limit_raw = value;
+		break;
 
-        case TMP117_REG_TLOW_LIMIT:
-            handle->cache.low_limit_raw = value;
-            break;
+	case TMP117_REG_TLOW_LIMIT:
+		handle->cache.low_limit_raw = value;
+		break;
 
-        case TMP117_REG_EEPROM_UL:
-            handle->cache.eeprom_unlock = value;
-            handle->cache.eeprom_busy   = (value & TMP117_EEPROM_UNLOCK_BUSY_BIT) != 0U;
-            break;
+	case TMP117_REG_EEPROM_UL:
+		handle->cache.eeprom_unlock = value;
+		handle->cache.eeprom_busy   = (value & TMP117_EEPROM_UNLOCK_BUSY_BIT) != 0U;
+		break;
 
-        case TMP117_REG_EEPROM1:
-            handle->cache.eeprom1 = value;
-            break;
+	case TMP117_REG_EEPROM1:
+		handle->cache.eeprom1 = value;
+		break;
 
-        case TMP117_REG_EEPROM2:
-            handle->cache.eeprom2 = value;
-            break;
+	case TMP117_REG_EEPROM2:
+		handle->cache.eeprom2 = value;
+		break;
 
-        case TMP117_REG_TEMP_OFFSET:
-            handle->cache.temp_offset_raw = value;
-            break;
+	case TMP117_REG_TEMP_OFFSET:
+		handle->cache.temp_offset_raw = value;
+		break;
 
-        case TMP117_REG_EEPROM3:
-            handle->cache.eeprom3 = value;
-            break;
+	case TMP117_REG_EEPROM3:
+		handle->cache.eeprom3 = value;
+		break;
 
-        case TMP117_REG_DEVICE_ID:
-            handle->cache.device_id = value;
-            break;
+	case TMP117_REG_DEVICE_ID:
+		handle->cache.device_id = value;
+		break;
 
-        default:
-            break;
-    }
+	default:
+		break;
+	}
 }
 
 /** @brief Store a completed register write's value into the register cache. */
 static void tmp117_cache_register_write(Tmp117_Handle_t *handle, uint8_t reg, uint16_t value)
 {
-    switch (reg)
-    {
-        case TMP117_REG_CONFIGURATION:
-            handle->cache.config = (uint16_t)(value & (uint16_t)~TMP117_CONFIG_SOFT_RESET);
-            tmp117_update_flags_from_config(handle);
-            break;
+	switch (reg)
+	{
+	case TMP117_REG_CONFIGURATION:
+		handle->cache.config = (uint16_t)(value & (uint16_t)~TMP117_CONFIG_SOFT_RESET);
+		tmp117_update_flags_from_config(handle);
+		break;
 
-        case TMP117_REG_THIGH_LIMIT:
-            handle->cache.high_limit_raw = value;
-            break;
+	case TMP117_REG_THIGH_LIMIT:
+		handle->cache.high_limit_raw = value;
+		break;
 
-        case TMP117_REG_TLOW_LIMIT:
-            handle->cache.low_limit_raw = value;
-            break;
+	case TMP117_REG_TLOW_LIMIT:
+		handle->cache.low_limit_raw = value;
+		break;
 
-        case TMP117_REG_EEPROM_UL:
-            handle->cache.eeprom_unlock = value;
-            handle->cache.eeprom_busy   = (value & TMP117_EEPROM_UNLOCK_BUSY_BIT) != 0U;
-            break;
+	case TMP117_REG_EEPROM_UL:
+		handle->cache.eeprom_unlock = value;
+		handle->cache.eeprom_busy   = (value & TMP117_EEPROM_UNLOCK_BUSY_BIT) != 0U;
+		break;
 
-        case TMP117_REG_EEPROM1:
-            handle->cache.eeprom1 = value;
-            break;
+	case TMP117_REG_EEPROM1:
+		handle->cache.eeprom1 = value;
+		break;
 
-        case TMP117_REG_EEPROM2:
-            handle->cache.eeprom2 = value;
-            break;
+	case TMP117_REG_EEPROM2:
+		handle->cache.eeprom2 = value;
+		break;
 
-        case TMP117_REG_TEMP_OFFSET:
-            handle->cache.temp_offset_raw = value;
-            break;
+	case TMP117_REG_TEMP_OFFSET:
+		handle->cache.temp_offset_raw = value;
+		break;
 
-        case TMP117_REG_EEPROM3:
-            handle->cache.eeprom3 = value;
-            break;
+	case TMP117_REG_EEPROM3:
+		handle->cache.eeprom3 = value;
+		break;
 
-        default:
-            break;
-    }
+	default:
+		break;
+	}
 }
 
 /** @brief Arm the state machine to start an interrupt-driven register read. */
 static Drv_TMP117_ApiStatus_t tmp117_schedule_mem_read(Tmp117_Handle_t *handle, uint8_t reg)
 {
-    if ((NULL == handle) || (NULL == handle->hi2c))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((NULL == handle) || (NULL == handle->hi2c))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    handle->pending_reg = reg;
-    handle->active_op   = TMP117_OP_READ_REG;
-    handle->state       = TMP117_STATE_START_MEM_READ;
-    handle->status      = TMP117_STATUS_BUSY;
-    return DRV_TMP117_API_OK;
+	handle->pending_reg = reg;
+	handle->active_op   = TMP117_OP_READ_REG;
+	handle->state       = TMP117_STATE_START_MEM_READ;
+	handle->status      = TMP117_STATUS_BUSY;
+	return DRV_TMP117_API_OK;
 }
 
 /** @brief Arm the state machine to start an interrupt-driven register write. */
 static Drv_TMP117_ApiStatus_t tmp117_schedule_mem_write(Tmp117_Handle_t *handle, uint8_t reg, uint16_t value)
 {
-    if ((NULL == handle) || (NULL == handle->hi2c))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((NULL == handle) || (NULL == handle->hi2c))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    handle->pending_reg   = reg;
-    handle->pending_value = value;
-    handle->io_buffer[0]  = (uint8_t)(value >> 8);
-    handle->io_buffer[1]  = (uint8_t)(value & 0xFFU);
-    handle->active_op     = TMP117_OP_WRITE_REG;
-    handle->state         = TMP117_STATE_START_MEM_WRITE;
-    handle->status        = TMP117_STATUS_BUSY;
-    return DRV_TMP117_API_OK;
+	handle->pending_reg   = reg;
+	handle->pending_value = value;
+	handle->io_buffer[TMP117_BUFFER_INDEX_0]  = (uint8_t)(value >> TMP117_REG_BYTE_MSB_SHIFT);
+	handle->io_buffer[TMP117_BUFFER_INDEX_1]  = (uint8_t)(value & TMP117_REG_BYTE_MASK);
+	handle->active_op     = TMP117_OP_WRITE_REG;
+	handle->state         = TMP117_STATE_START_MEM_WRITE;
+	handle->status        = TMP117_STATUS_BUSY;
+	return DRV_TMP117_API_OK;
 }
 
 /** @brief Merge a masked field into the cached configuration value and queue the write. */
 static Drv_TMP117_ApiStatus_t tmp117_queue_config_write(Tmp117_Handle_t *handle, uint16_t mask, uint16_t value)
 {
-    uint16_t merged;
+	uint16_t merged;
 
-    if ((NULL == handle) || (NULL == handle->hi2c))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((NULL == handle) || (NULL == handle->hi2c))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    merged = (uint16_t)((handle->cache.config & (uint16_t)~mask) | (value & mask));
-    return tmp117_schedule_mem_write(handle, TMP117_REG_CONFIGURATION, merged);
+	merged = (uint16_t)((handle->cache.config & (uint16_t)~mask) | (value & mask));
+	return tmp117_schedule_mem_write(handle, TMP117_REG_CONFIGURATION, merged);
 }
 
 /** @brief Restore the register cache to TMP117 power-on-reset default values. */
 static void tmp117_reset_cache_defaults(Tmp117_Handle_t *handle)
 {
-    handle->cache = (Tmp117_RegisterCache_t){0};
-    handle->cache.temperature_raw = 0x8000U;
-    handle->cache.high_limit_raw  = 0x6000U;
-    handle->cache.low_limit_raw   = 0x8000U;
-    handle->cache.config          = 0x0220U;
-    handle->cache.device_id       = TMP117_DEVICE_ID_VALUE;
-    handle->cache.temperature_c   = tmp117_raw_to_celsius(handle->cache.temperature_raw);
-    tmp117_update_flags_from_config(handle);
+	handle->cache = (Tmp117_RegisterCache_t){0};
+	handle->cache.temperature_raw = TMP117_DEFAULT_TEMP_RESULT_RAW;
+	handle->cache.high_limit_raw  = TMP117_DEFAULT_THIGH_LIMIT_RAW;
+	handle->cache.low_limit_raw   = TMP117_DEFAULT_TLOW_LIMIT_RAW;
+	handle->cache.config          = TMP117_DEFAULT_CONFIGURATION_RAW;
+	handle->cache.device_id       = TMP117_DEVICE_ID_VALUE;
+	handle->cache.temperature_c   = tmp117_raw_to_celsius(handle->cache.temperature_raw);
+	tmp117_update_flags_from_config(handle);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -378,22 +392,21 @@ static void tmp117_reset_cache_defaults(Tmp117_Handle_t *handle)
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_Init(Tmp117_Handle_t *handle, void *bus_handle, uint16_t i2c_addr, const Drv_TMP117_PlatformInterface_t *platform_api)
 {
-    if ((NULL == handle) || (NULL == bus_handle) || (NULL == platform_api) || !tmp117_is_valid_address(i2c_addr))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((NULL == handle) || (NULL == bus_handle) || (NULL == platform_api) || !tmp117_is_valid_address(i2c_addr))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    memset(handle, 0, sizeof(*handle));
-    handle->hi2c          = bus_handle;
-    handle->i2c_addr      = i2c_addr;
-    handle->platform_api  = platform_api;
-    handle->platform_data.i2c_handle = bus_handle;
-    handle->status        = TMP117_STATUS_BUSY;
-    handle->state         = TMP117_STATE_STARTUP_DELAY;
-    tmp117_reset_cache_defaults(handle);
-    gp_active_handle = handle;
+	memset(handle, 0, sizeof(*handle));
+	handle->hi2c          = bus_handle;
+	handle->i2c_addr      = i2c_addr;
+	handle->platform_api  = platform_api;
+	handle->platform_data.i2c_handle = bus_handle;
+	handle->status        = TMP117_STATUS_BUSY;
+	handle->state         = TMP117_STATE_STARTUP_DELAY;
+	tmp117_reset_cache_defaults(handle);
 
-    return DRV_TMP117_API_OK;
+	return DRV_TMP117_API_OK;
 }
 
 /**
@@ -408,12 +421,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_Init(Tmp117_Handle_t *handle, void *bus_handle
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_ReadTemperatureAsync(Tmp117_Handle_t *handle)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    return tmp117_schedule_mem_read(handle, TMP117_REG_TEMP_RESULT);
+	return tmp117_schedule_mem_read(handle, TMP117_REG_TEMP_RESULT);
 }
 
 /**
@@ -430,17 +443,17 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_ReadTemperatureAsync(Tmp117_Handle_t *handle)
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_ReadRegisterAsync(Tmp117_Handle_t *handle, uint8_t reg)
 {
-    if (!tmp117_is_valid_register(reg))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if (!tmp117_is_valid_register(reg))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    return tmp117_schedule_mem_read(handle, reg);
+	return tmp117_schedule_mem_read(handle, reg);
 }
 
 /**
@@ -458,24 +471,24 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_ReadRegisterAsync(Tmp117_Handle_t *handle, uin
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_WriteRegisterAsync(Tmp117_Handle_t *handle, uint8_t reg, uint16_t value)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    if (!tmp117_is_programmable_register(reg))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if (!tmp117_is_programmable_register(reg))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    if (((TMP117_REG_EEPROM1 == reg) || (TMP117_REG_EEPROM2 == reg) ||
-         (TMP117_REG_EEPROM3 == reg)) &&
-        ((handle->cache.eeprom_unlock & TMP117_EEPROM_UNLOCK_BIT) == 0U))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if (((TMP117_REG_EEPROM1 == reg) || (TMP117_REG_EEPROM2 == reg) ||
+			(TMP117_REG_EEPROM3 == reg)) &&
+			((handle->cache.eeprom_unlock & TMP117_EEPROM_UNLOCK_BIT) == 0U))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    return tmp117_schedule_mem_write(handle, reg, value);
+	return tmp117_schedule_mem_write(handle, reg, value);
 }
 
 /**
@@ -491,12 +504,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_WriteRegisterAsync(Tmp117_Handle_t *handle, ui
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetMode(Tmp117_Handle_t *handle, Tmp117_ConversionMode_t mode)
 {
-    if ((uint32_t)mode > (uint32_t)TMP117_MODE_ONE_SHOT)
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((uint32_t)mode > (uint32_t)TMP117_MODE_ONE_SHOT)
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    return tmp117_queue_config_write(handle, TMP117_CONFIG_MODE_MASK, (uint16_t)((uint16_t)mode << 10));
+	return tmp117_queue_config_write(handle, TMP117_CONFIG_MODE_MASK, (uint16_t)((uint16_t)mode << TMP117_CONFIG_MODE_POS));
 }
 
 /**
@@ -512,12 +525,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetMode(Tmp117_Handle_t *handle, Tmp117_Conver
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetAveraging(Tmp117_Handle_t *handle, Tmp117_Averaging_t avg)
 {
-    if ((uint32_t)avg > (uint32_t)TMP117_AVG_64)
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((uint32_t)avg > (uint32_t)TMP117_AVG_64)
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    return tmp117_queue_config_write(handle, TMP117_CONFIG_AVG_MASK, (uint16_t)((uint16_t)avg << 5));
+	return tmp117_queue_config_write(handle, TMP117_CONFIG_AVG_MASK, (uint16_t)((uint16_t)avg << TMP117_CONFIG_AVG_POS));
 }
 
 /**
@@ -533,12 +546,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetAveraging(Tmp117_Handle_t *handle, Tmp117_A
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetConversionCycle(Tmp117_Handle_t *handle, Tmp117_ConversionCycle_t cycle)
 {
-    if ((uint32_t)cycle > (uint32_t)TMP117_CONV_16S)
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((uint32_t)cycle > (uint32_t)TMP117_CONV_16S)
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    return tmp117_queue_config_write(handle, TMP117_CONFIG_CONV_MASK, (uint16_t)((uint16_t)cycle << 7));
+	return tmp117_queue_config_write(handle, TMP117_CONFIG_CONV_MASK, (uint16_t)((uint16_t)cycle << TMP117_CONFIG_CONV_POS));
 }
 
 /**
@@ -557,32 +570,32 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetConversionCycle(Tmp117_Handle_t *handle, Tm
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetAlertConfig(Tmp117_Handle_t *handle, Tmp117_AlertMode_t mode, Tmp117_AlertPolarity_t polarity, Tmp117_AlertPinMode_t pin_mode)
 {
-    uint16_t mask = TMP117_CONFIG_THERM_MODE | TMP117_CONFIG_ALERT_POLARITY | TMP117_CONFIG_ALERT_SELECT;
-    uint16_t value = 0U;
+	uint16_t mask = TMP117_CONFIG_THERM_MODE | TMP117_CONFIG_ALERT_POLARITY | TMP117_CONFIG_ALERT_SELECT;
+	uint16_t value = 0U;
 
-    if (((uint32_t)mode > (uint32_t)TMP117_THERM_MODE) ||
-        ((uint32_t)polarity > (uint32_t)TMP117_ALERT_ACTIVE_HIGH) ||
-        ((uint32_t)pin_mode > (uint32_t)TMP117_ALERT_PIN_DATA_READY))
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if (((uint32_t)mode > (uint32_t)TMP117_THERM_MODE) ||
+			((uint32_t)polarity > (uint32_t)TMP117_ALERT_ACTIVE_HIGH) ||
+			((uint32_t)pin_mode > (uint32_t)TMP117_ALERT_PIN_DATA_READY))
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    if (TMP117_THERM_MODE == mode)
-    {
-        value |= TMP117_CONFIG_THERM_MODE;
-    }
+	if (TMP117_THERM_MODE == mode)
+	{
+		value |= TMP117_CONFIG_THERM_MODE;
+	}
 
-    if (TMP117_ALERT_ACTIVE_HIGH == polarity)
-    {
-        value |= TMP117_CONFIG_ALERT_POLARITY;
-    }
+	if (TMP117_ALERT_ACTIVE_HIGH == polarity)
+	{
+		value |= TMP117_CONFIG_ALERT_POLARITY;
+	}
 
-    if (TMP117_ALERT_PIN_DATA_READY == pin_mode)
-    {
-        value |= TMP117_CONFIG_ALERT_SELECT;
-    }
+	if (TMP117_ALERT_PIN_DATA_READY == pin_mode)
+	{
+		value |= TMP117_CONFIG_ALERT_SELECT;
+	}
 
-    return tmp117_queue_config_write(handle, mask, value);
+	return tmp117_queue_config_write(handle, mask, value);
 }
 
 /**
@@ -597,12 +610,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetAlertConfig(Tmp117_Handle_t *handle, Tmp117
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetHighLimit(Tmp117_Handle_t *handle, float temp_c)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    return tmp117_schedule_mem_write(handle, TMP117_REG_THIGH_LIMIT, tmp117_celsius_to_raw(temp_c));
+	return tmp117_schedule_mem_write(handle, TMP117_REG_THIGH_LIMIT, tmp117_celsius_to_raw(temp_c));
 }
 
 /**
@@ -617,12 +630,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetHighLimit(Tmp117_Handle_t *handle, float te
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetLowLimit(Tmp117_Handle_t *handle, float temp_c)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    return tmp117_schedule_mem_write(handle, TMP117_REG_TLOW_LIMIT, tmp117_celsius_to_raw(temp_c));
+	return tmp117_schedule_mem_write(handle, TMP117_REG_TLOW_LIMIT, tmp117_celsius_to_raw(temp_c));
 }
 
 /**
@@ -637,12 +650,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetLowLimit(Tmp117_Handle_t *handle, float tem
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetTemperatureOffset(Tmp117_Handle_t *handle, float temp_c)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    return tmp117_schedule_mem_write(handle, TMP117_REG_TEMP_OFFSET, tmp117_celsius_to_raw(temp_c));
+	return tmp117_schedule_mem_write(handle, TMP117_REG_TEMP_OFFSET, tmp117_celsius_to_raw(temp_c));
 }
 
 /**
@@ -658,12 +671,12 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetTemperatureOffset(Tmp117_Handle_t *handle, 
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SetEepromUnlock(Tmp117_Handle_t *handle, bool unlocked)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    return tmp117_schedule_mem_write(handle, TMP117_REG_EEPROM_UL, unlocked ? TMP117_EEPROM_UNLOCK_BIT : 0U);
+	return tmp117_schedule_mem_write(handle, TMP117_REG_EEPROM_UL, unlocked ? TMP117_EEPROM_UNLOCK_BIT : 0U);
 }
 
 /**
@@ -683,37 +696,37 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SetEepromUnlock(Tmp117_Handle_t *handle, bool 
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_WriteEepromAsync(Tmp117_Handle_t *handle, uint8_t eeprom_index, uint16_t value)
 {
-    uint8_t reg;
+	uint8_t reg;
 
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    if ((handle->cache.eeprom_unlock & TMP117_EEPROM_UNLOCK_BIT) == 0U)
-    {
-        return DRV_TMP117_API_ERROR;
-    }
+	if ((handle->cache.eeprom_unlock & TMP117_EEPROM_UNLOCK_BIT) == 0U)
+	{
+		return DRV_TMP117_API_ERROR;
+	}
 
-    switch (eeprom_index)
-    {
-        case 1U:
-            reg = TMP117_REG_EEPROM1;
-            break;
+	switch (eeprom_index)
+	{
+	case TMP117_EEPROM_INDEX_1:
+		reg = TMP117_REG_EEPROM1;
+		break;
 
-        case 2U:
-            reg = TMP117_REG_EEPROM2;
-            break;
+	case TMP117_EEPROM_INDEX_2:
+		reg = TMP117_REG_EEPROM2;
+		break;
 
-        case 3U:
-            reg = TMP117_REG_EEPROM3;
-            break;
+	case TMP117_EEPROM_INDEX_3:
+		reg = TMP117_REG_EEPROM3;
+		break;
 
-        default:
-            return DRV_TMP117_API_ERROR;
-    }
+	default:
+		return DRV_TMP117_API_ERROR;
+	}
 
-    return tmp117_schedule_mem_write(handle, reg, value);
+	return tmp117_schedule_mem_write(handle, reg, value);
 }
 
 /**
@@ -728,7 +741,7 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_WriteEepromAsync(Tmp117_Handle_t *handle, uint
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_SoftResetAsync(Tmp117_Handle_t *handle)
 {
-    return tmp117_queue_config_write(handle, TMP117_CONFIG_SOFT_RESET, TMP117_CONFIG_SOFT_RESET);
+	return tmp117_queue_config_write(handle, TMP117_CONFIG_SOFT_RESET, TMP117_CONFIG_SOFT_RESET);
 }
 
 /**
@@ -744,16 +757,16 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_SoftResetAsync(Tmp117_Handle_t *handle)
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_GeneralCallResetAsync(Tmp117_Handle_t *handle)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    handle->master_buffer[0] = TMP117_GENERAL_CALL_RESET_CMD;
-    handle->active_op        = TMP117_OP_GENERAL_CALL_RESET;
-    handle->state            = TMP117_STATE_START_MASTER_TX;
-    handle->status           = TMP117_STATUS_BUSY;
-    return DRV_TMP117_API_OK;
+	handle->master_buffer[TMP117_BUFFER_INDEX_0] = TMP117_GENERAL_CALL_RESET_CMD;
+	handle->active_op        = TMP117_OP_GENERAL_CALL_RESET;
+	handle->state            = TMP117_STATE_START_MASTER_TX;
+	handle->status           = TMP117_STATUS_BUSY;
+	return DRV_TMP117_API_OK;
 }
 
 /**
@@ -768,32 +781,36 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_GeneralCallResetAsync(Tmp117_Handle_t *handle)
  */
 Drv_TMP117_ApiStatus_t Drv_TMP117_AlertResponseAsync(Tmp117_Handle_t *handle)
 {
-    if (!Drv_TMP117_IsReady(handle))
-    {
-        return DRV_TMP117_API_BUSY;
-    }
+	if (!Drv_TMP117_IsReady(handle))
+	{
+		return DRV_TMP117_API_BUSY;
+	}
 
-    handle->active_op = TMP117_OP_ALERT_RESPONSE;
-    handle->state     = TMP117_STATE_START_MASTER_RX;
-    handle->status    = TMP117_STATUS_BUSY;
-    return DRV_TMP117_API_OK;
+	handle->active_op = TMP117_OP_ALERT_RESPONSE;
+	handle->state     = TMP117_STATE_START_MASTER_RX;
+	handle->status    = TMP117_STATUS_BUSY;
+	return DRV_TMP117_API_OK;
 }
 
 /**
  * @brief   Get the current driver status.
- * @details Safe to call from any context; reads a single volatile enum.
+ * @details Safe to call from any context; reads a single status enum that
+ *          may be updated asynchronously by callbacks.
  *          Intended to be polled directly from an application state machine.
  * @param[in] handle  Driver instance.
  * @return  Current public driver status, or `TMP117_STATUS_UNINIT` for a null handle.
  */
 Tmp117_Status_t Drv_TMP117_GetStatus(const Tmp117_Handle_t *handle)
 {
-    if (NULL == handle)
-    {
-        return TMP117_STATUS_UNINIT;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return handle->status;
+	if (NULL == handle)
+	{
+		return TMP117_STATUS_UNINIT;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return vhandle->status;
 }
 
 /**
@@ -806,42 +823,46 @@ Tmp117_Status_t Drv_TMP117_GetStatus(const Tmp117_Handle_t *handle)
  */
 Tmp117_WaitState_t Drv_TMP117_GetWaitState(const Tmp117_Handle_t *handle)
 {
-    if ((NULL == handle) || (NULL == handle->hi2c))
-    {
-        return TMP117_WAIT_UNINITIALIZED;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    switch (handle->status)
-    {
-        case TMP117_STATUS_UNINIT:
-            return TMP117_WAIT_UNINITIALIZED;
+	if ((NULL == handle) || (NULL == handle->hi2c))
+	{
+		return TMP117_WAIT_UNINITIALIZED;
+	}
 
-        case TMP117_STATUS_IDLE:
-            return TMP117_WAIT_READY;
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
 
-        case TMP117_STATUS_BUSY:
-            switch (handle->state)
-            {
-                case TMP117_STATE_WAIT_MEM_READ:
-                case TMP117_STATE_WAIT_MEM_WRITE:
-                case TMP117_STATE_WAIT_MASTER_TX:
-                case TMP117_STATE_WAIT_MASTER_RX:
-                    return TMP117_WAITING_FOR_TRANSFER;
+	switch (vhandle->status)
+	{
+	case TMP117_STATUS_UNINIT:
+		return TMP117_WAIT_UNINITIALIZED;
 
-                default:
-                    return TMP117_WAIT_BUSY;
-            }
+	case TMP117_STATUS_IDLE:
+		return TMP117_WAIT_READY;
 
-        case TMP117_STATUS_WRITE_CYCLE:
-            return TMP117_WAITING_FOR_DEVICE;
+	case TMP117_STATUS_BUSY:
+		switch (vhandle->state)
+		{
+		case TMP117_STATE_WAIT_MEM_READ:
+		case TMP117_STATE_WAIT_MEM_WRITE:
+		case TMP117_STATE_WAIT_MASTER_TX:
+		case TMP117_STATE_WAIT_MASTER_RX:
+			return TMP117_WAITING_FOR_TRANSFER;
 
-        case TMP117_STATUS_COMPLETE:
-            return TMP117_WAIT_COMPLETE;
+		default:
+			return TMP117_WAIT_BUSY;
+		}
 
-        case TMP117_STATUS_ERROR:
-        default:
-            return TMP117_WAIT_ERROR;
-    }
+		case TMP117_STATUS_WRITE_CYCLE:
+			return TMP117_WAITING_FOR_DEVICE;
+
+		case TMP117_STATUS_COMPLETE:
+			return TMP117_WAIT_COMPLETE;
+
+		case TMP117_STATUS_ERROR:
+		default:
+			return TMP117_WAIT_ERROR;
+	}
 }
 
 /**
@@ -854,12 +875,15 @@ Tmp117_WaitState_t Drv_TMP117_GetWaitState(const Tmp117_Handle_t *handle)
  */
 uint32_t Drv_TMP117_GetLastError(const Tmp117_Handle_t *handle)
 {
-    if (NULL == handle)
-    {
-        return 0U;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return handle->last_error;
+	if (NULL == handle)
+	{
+		return 0U;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return vhandle->last_error;
 }
 
 /**
@@ -872,12 +896,15 @@ uint32_t Drv_TMP117_GetLastError(const Tmp117_Handle_t *handle)
  */
 bool Drv_TMP117_IsReady(const Tmp117_Handle_t *handle)
 {
-    if ((NULL == handle) || (NULL == handle->hi2c))
-    {
-        return false;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return (bool)((TMP117_STATUS_IDLE == handle->status) || (TMP117_STATUS_COMPLETE == handle->status));
+	if ((NULL == handle) || (NULL == handle->hi2c))
+	{
+		return false;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return (bool)((TMP117_STATUS_IDLE == vhandle->status) || (TMP117_STATUS_COMPLETE == vhandle->status));
 }
 
 /**
@@ -896,126 +923,128 @@ bool Drv_TMP117_IsReady(const Tmp117_Handle_t *handle)
 
 void Drv_TMP117_Process(Tmp117_Handle_t *handle)
 {
-    Drv_TMP117_PlatformStatus_t platform_status;
+	Drv_TMP117_PlatformStatus_t platform_status;
+	volatile Tmp117_Handle_t *vhandle;
+	static TimerTimeOut timeout;
 
-    if ((NULL == handle) || (NULL == handle->hi2c) || (NULL == handle->platform_api))
-    {
-        return;
-    }
+	if ((NULL == handle) || (NULL == handle->hi2c) || (NULL == handle->platform_api))
+	{
+		return;
+	}
 
-    switch (handle->state)
-    {
-        case TMP117_STATE_UNINITIALIZED:
-            break;
+	vhandle = (volatile Tmp117_Handle_t *)(void *)handle;
 
-        case TMP117_STATE_STARTUP_DELAY:
-                handle->state  = TMP117_STATE_IDLE;
-                handle->status = TMP117_STATUS_IDLE;
-            break;
+	switch (vhandle->state)
+	{
+	case TMP117_STATE_UNINITIALIZED:
+		break;
 
-        case TMP117_STATE_START_MEM_READ:
-            /* Set the wait state before starting the transfer: a fast ISR
-             * completion must not be clobbered by this assignment. */
-            handle->state = TMP117_STATE_WAIT_MEM_READ;
-            platform_status = handle->platform_api->Mem_Read_IT(&handle->platform_data,
-                                                                 (uint16_t)(handle->i2c_addr << 1),
-                                                                 handle->pending_reg,
-                                                                 (uint8_t *)(void *)handle->io_buffer,
-                                                                 2U);
-            if (DRV_TMP117_PLATFORM_OK != platform_status)
-            {
-                tmp117_mark_error(handle);
-            }
-            break;
+	case TMP117_STATE_STARTUP_DELAY:
+		vhandle->state  = TMP117_STATE_IDLE;
+		vhandle->status = TMP117_STATUS_IDLE;
+		break;
 
-        case TMP117_STATE_START_MEM_WRITE:
-            /* Set the wait state before starting the transfer: a fast ISR
-             * completion must not be clobbered by this assignment. */
-            handle->state = TMP117_STATE_WAIT_MEM_WRITE;
-            platform_status = handle->platform_api->Mem_Write_IT(&handle->platform_data,
-                                                                  (uint16_t)(handle->i2c_addr << 1),
-                                                                  handle->pending_reg,
-                                                                  (uint8_t *)(void *)handle->io_buffer,
-                                                                  2U);
-            if (DRV_TMP117_PLATFORM_OK != platform_status)
-            {
-                tmp117_mark_error(handle);
-            }
-            break;
+	case TMP117_STATE_START_MEM_READ:
+		/* Set the wait state before starting the transfer: a fast ISR
+		 * completion must not be clobbered by this assignment. */
+		vhandle->state = TMP117_STATE_WAIT_MEM_READ;
+		platform_status = handle->platform_api->Mem_Read_IT(&handle->platform_data,
+				(uint16_t)(vhandle->i2c_addr << TMP117_I2C_ADDR_SHIFT),
+				vhandle->pending_reg,
+				(uint8_t *)(void *)vhandle->io_buffer,
+				TMP117_REG_TRANSFER_SIZE_BYTES);
+		if (DRV_TMP117_PLATFORM_OK != platform_status)
+		{
+			tmp117_mark_error(handle);
+		}
+		break;
 
-        case TMP117_STATE_START_MASTER_TX:
-            /* Set the wait state before starting the transfer: a fast ISR
-             * completion must not be clobbered by this assignment. */
-            handle->state = TMP117_STATE_WAIT_MASTER_TX;
-            platform_status = handle->platform_api->Master_Transmit_IT(&handle->platform_data,
-                                                                        (uint16_t)(TMP117_GENERAL_CALL_ADDRESS << 1),
-                                                                        (uint8_t *)(void *)handle->master_buffer,
-                                                                        1U);
+	case TMP117_STATE_START_MEM_WRITE:
+		/* Set the wait state before starting the transfer: a fast ISR
+		 * completion must not be clobbered by this assignment. */
+		vhandle->state = TMP117_STATE_WAIT_MEM_WRITE;
+		platform_status = handle->platform_api->Mem_Write_IT(&handle->platform_data,
+				(uint16_t)(vhandle->i2c_addr << TMP117_I2C_ADDR_SHIFT),
+				vhandle->pending_reg,
+				(uint8_t *)(void *)vhandle->io_buffer,
+				TMP117_REG_TRANSFER_SIZE_BYTES);
+		if (DRV_TMP117_PLATFORM_OK != platform_status)
+		{
+			tmp117_mark_error(handle);
+		}
+		break;
 
-            if (DRV_TMP117_PLATFORM_OK != platform_status)
-            {
-                tmp117_mark_error(handle);
-            }
-            break;
+	case TMP117_STATE_START_MASTER_TX:
+		/* Set the wait state before starting the transfer: a fast ISR
+		 * completion must not be clobbered by this assignment. */
+		vhandle->state = TMP117_STATE_WAIT_MASTER_TX;
+		platform_status = handle->platform_api->Master_Transmit_IT(&handle->platform_data,
+				(uint16_t)(TMP117_GENERAL_CALL_ADDRESS << TMP117_I2C_ADDR_SHIFT),
+				(uint8_t *)(void *)vhandle->master_buffer,
+				TMP117_MASTER_TRANSFER_SIZE_BYTES);
 
-        case TMP117_STATE_START_MASTER_RX:
-            /* Set the wait state before starting the transfer: a fast ISR
-             * completion must not be clobbered by this assignment. */
-            handle->state = TMP117_STATE_WAIT_MASTER_RX;
-            platform_status = handle->platform_api->Master_Receive_IT(&handle->platform_data,
-                                                                       (uint16_t)(TMP117_ALERT_RESPONSE_ADDRESS << 1),
-                                                                       (uint8_t *)(void *)handle->master_buffer,
-                                                                       1U);
-            if (DRV_TMP117_PLATFORM_OK != platform_status)
-            {
-                tmp117_mark_error(handle);
-            }
-            break;
+		if (DRV_TMP117_PLATFORM_OK != platform_status)
+		{
+			tmp117_mark_error(handle);
+		}
+		break;
 
-        case TMP117_STATE_POST_RESET_DELAY:
-            if (TRUE == TimeOut_IsTimeout(&sTmp117WaiteTimer))
-            {
-                handle->state  = TMP117_STATE_IDLE;
-                handle->status = TMP117_STATUS_COMPLETE;
-            }
-            break;
+	case TMP117_STATE_START_MASTER_RX:
+		/* Set the wait state before starting the transfer: a fast ISR
+		 * completion must not be clobbered by this assignment. */
+		vhandle->state = TMP117_STATE_WAIT_MASTER_RX;
+		platform_status = handle->platform_api->Master_Receive_IT(&handle->platform_data,
+				(uint16_t)(TMP117_ALERT_RESPONSE_ADDRESS << TMP117_I2C_ADDR_SHIFT),
+				(uint8_t *)(void *)vhandle->master_buffer,
+				TMP117_MASTER_TRANSFER_SIZE_BYTES);
+		if (DRV_TMP117_PLATFORM_OK != platform_status)
+		{
+			tmp117_mark_error(handle);
+		}
+		break;
 
-        case TMP117_STATE_EEPROM_WRITE_CYCLE:
-            if (TRUE == TimeOut_IsTimeout(&sTmp117WaiteTimer))
-            {
-                handle->cache.eeprom_busy = false;
-                handle->state  = TMP117_STATE_IDLE;
-                handle->status = TMP117_STATUS_COMPLETE;
-            }
-            break;
+	case TMP117_STATE_POST_RESET_DELAY:
+		if (TRUE == TimeOut_IsTimeout(&sTmp117WaiteTimer))
+		{
+			vhandle->state  = TMP117_STATE_IDLE;
+			vhandle->status = TMP117_STATUS_COMPLETE;
+		}
+		break;
 
-        case TMP117_STATE_IDLE:
-            if (TMP117_STATUS_COMPLETE == handle->status)
-            {
-                handle->status = TMP117_STATUS_IDLE;
-            }
-            break;
+	case TMP117_STATE_EEPROM_WRITE_CYCLE:
+		if (TRUE == TimeOut_IsTimeout(&sTmp117WaiteTimer))
+		{
+			vhandle->cache.eeprom_busy = false;
+			vhandle->state  = TMP117_STATE_IDLE;
+			vhandle->status = TMP117_STATUS_COMPLETE;
+		}
+		break;
 
-        case TMP117_STATE_WAIT_MEM_READ:
-        case TMP117_STATE_WAIT_MEM_WRITE:
-        case TMP117_STATE_WAIT_MASTER_TX:
-        case TMP117_STATE_WAIT_MASTER_RX:
-        case TMP117_STATE_ERROR:
-//			if	(bTimeoutCheck==false){
-//				TimeOut_Init(&sTmp117TimeoutTimer);
-//				TimeOut_Start(&sTmp117TimeoutTimer, TMP117_ERROR_TIME_OUT);
-//				bTimeoutCheck=true;
-//			}
-//			if (TRUE == TimeOut_IsTimeout(&sTmp117TimeoutTimer)&&bTimeoutCheck==true)
-//			{
-//				bTimeoutCheck=false;
-//				handle->state  = TMP117_STATE_IDLE;
-//				handle->status = TMP117_STATUS_IDLE;
-//			}
-            break;
-        default:
-            break;
-    }
+	case TMP117_STATE_IDLE:
+		if (TMP117_STATUS_COMPLETE == vhandle->status)
+		{
+			vhandle->status = TMP117_STATUS_IDLE;
+		}
+		break;
+	case TMP117_STATE_WAIT_MEM_READ:
+	case TMP117_STATE_WAIT_MEM_WRITE:
+	case TMP117_STATE_WAIT_MASTER_TX:
+	case TMP117_STATE_WAIT_MASTER_RX:
+	case TMP117_STATE_ERROR:
+		if (!TimeOut_IsTimerRunning(&timeout))
+		{
+			TimeOut_Init(&timeout);
+			TimeOut_Start(&timeout, TMP117_ERROR_TIMEOUT_MS);
+		}
+		if (TimeOut_IsTimeout(&timeout))
+		{
+			vhandle->state  = TMP117_STATE_STARTUP_DELAY;
+			vhandle->status = TMP117_STATUS_COMPLETE;
+		}
+		break;
+	default:
+		break;
+	}
 }
 
 /**
@@ -1027,12 +1056,15 @@ void Drv_TMP117_Process(Tmp117_Handle_t *handle)
  */
 float Drv_TMP117_GetTemperatureC(const Tmp117_Handle_t *handle)
 {
-    if (NULL == handle)
-    {
-        return 0.0f;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return handle->cache.temperature_c;
+	if (NULL == handle)
+	{
+		return 0.0F;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return vhandle->cache.temperature_c;
 }
 
 /**
@@ -1046,46 +1078,50 @@ float Drv_TMP117_GetTemperatureC(const Tmp117_Handle_t *handle)
  */
 uint16_t Drv_TMP117_GetRegisterShadow(const Tmp117_Handle_t *handle, uint8_t reg)
 {
-    if (NULL == handle)
-    {
-        return 0U;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    switch (reg)
-    {
-        case TMP117_REG_TEMP_RESULT:
-            return handle->cache.temperature_raw;
+	if (NULL == handle)
+	{
+		return 0U;
+	}
 
-        case TMP117_REG_CONFIGURATION:
-            return handle->cache.config;
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
 
-        case TMP117_REG_THIGH_LIMIT:
-            return handle->cache.high_limit_raw;
+	switch (reg)
+	{
+	case TMP117_REG_TEMP_RESULT:
+		return vhandle->cache.temperature_raw;
 
-        case TMP117_REG_TLOW_LIMIT:
-            return handle->cache.low_limit_raw;
+	case TMP117_REG_CONFIGURATION:
+		return vhandle->cache.config;
 
-        case TMP117_REG_EEPROM_UL:
-            return handle->cache.eeprom_unlock;
+	case TMP117_REG_THIGH_LIMIT:
+		return vhandle->cache.high_limit_raw;
 
-        case TMP117_REG_EEPROM1:
-            return handle->cache.eeprom1;
+	case TMP117_REG_TLOW_LIMIT:
+		return vhandle->cache.low_limit_raw;
 
-        case TMP117_REG_EEPROM2:
-            return handle->cache.eeprom2;
+	case TMP117_REG_EEPROM_UL:
+		return vhandle->cache.eeprom_unlock;
 
-        case TMP117_REG_TEMP_OFFSET:
-            return handle->cache.temp_offset_raw;
+	case TMP117_REG_EEPROM1:
+		return vhandle->cache.eeprom1;
 
-        case TMP117_REG_EEPROM3:
-            return handle->cache.eeprom3;
+	case TMP117_REG_EEPROM2:
+		return vhandle->cache.eeprom2;
 
-        case TMP117_REG_DEVICE_ID:
-            return handle->cache.device_id;
+	case TMP117_REG_TEMP_OFFSET:
+		return vhandle->cache.temp_offset_raw;
 
-        default:
-            return 0U;
-    }
+	case TMP117_REG_EEPROM3:
+		return vhandle->cache.eeprom3;
+
+	case TMP117_REG_DEVICE_ID:
+		return vhandle->cache.device_id;
+
+	default:
+		return 0U;
+	}
 }
 
 /**
@@ -1099,12 +1135,15 @@ uint16_t Drv_TMP117_GetRegisterShadow(const Tmp117_Handle_t *handle, uint8_t reg
  */
 bool Drv_TMP117_IsDataReady(const Tmp117_Handle_t *handle)
 {
-    if (NULL == handle)
-    {
-        return false;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return handle->cache.data_ready;
+	if (NULL == handle)
+	{
+		return false;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return vhandle->cache.data_ready;
 }
 
 /**
@@ -1118,12 +1157,15 @@ bool Drv_TMP117_IsDataReady(const Tmp117_Handle_t *handle)
  */
 bool Drv_TMP117_IsEepromBusy(const Tmp117_Handle_t *handle)
 {
-    if (NULL == handle)
-    {
-        return false;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return handle->cache.eeprom_busy;
+	if (NULL == handle)
+	{
+		return false;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return vhandle->cache.eeprom_busy;
 }
 
 /**
@@ -1134,12 +1176,15 @@ bool Drv_TMP117_IsEepromBusy(const Tmp117_Handle_t *handle)
  */
 uint8_t Drv_TMP117_GetAlertResponseByte(const Tmp117_Handle_t *handle)
 {
-    if (NULL == handle)
-    {
-        return 0U;
-    }
+	const volatile Tmp117_Handle_t *vhandle;
 
-    return handle->alert_response;
+	if (NULL == handle)
+	{
+		return 0U;
+	}
+
+	vhandle = (const volatile Tmp117_Handle_t *)(const void *)handle;
+	return vhandle->alert_response;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1148,32 +1193,32 @@ uint8_t Drv_TMP117_GetAlertResponseByte(const Tmp117_Handle_t *handle)
 
 const Tmp117_Interface_t gDrv_TMP117_Interface =
 {
-    .Init                = Drv_TMP117_Init,
-    .ReadTemperatureAsync = Drv_TMP117_ReadTemperatureAsync,
-    .ReadRegisterAsync   = Drv_TMP117_ReadRegisterAsync,
-    .WriteRegisterAsync  = Drv_TMP117_WriteRegisterAsync,
-    .SetMode             = Drv_TMP117_SetMode,
-    .SetAveraging        = Drv_TMP117_SetAveraging,
-    .SetConversionCycle  = Drv_TMP117_SetConversionCycle,
-    .SetAlertConfig      = Drv_TMP117_SetAlertConfig,
-    .SetHighLimit        = Drv_TMP117_SetHighLimit,
-    .SetLowLimit         = Drv_TMP117_SetLowLimit,
-    .SetTemperatureOffset = Drv_TMP117_SetTemperatureOffset,
-    .SetEepromUnlock     = Drv_TMP117_SetEepromUnlock,
-    .WriteEepromAsync    = Drv_TMP117_WriteEepromAsync,
-    .SoftResetAsync      = Drv_TMP117_SoftResetAsync,
-    .GeneralCallResetAsync = Drv_TMP117_GeneralCallResetAsync,
-    .AlertResponseAsync  = Drv_TMP117_AlertResponseAsync,
-    .GetStatus           = Drv_TMP117_GetStatus,
-    .GetWaitState        = Drv_TMP117_GetWaitState,
-    .GetLastError        = Drv_TMP117_GetLastError,
-    .IsReady             = Drv_TMP117_IsReady,
-    .Process             = Drv_TMP117_Process,
-    .GetTemperatureC     = Drv_TMP117_GetTemperatureC,
-    .GetRegisterShadow   = Drv_TMP117_GetRegisterShadow,
-    .IsDataReady         = Drv_TMP117_IsDataReady,
-    .IsEepromBusy        = Drv_TMP117_IsEepromBusy,
-    .GetAlertResponseByte = Drv_TMP117_GetAlertResponseByte,
+		.Init                = Drv_TMP117_Init,
+		.ReadTemperatureAsync = Drv_TMP117_ReadTemperatureAsync,
+		.ReadRegisterAsync   = Drv_TMP117_ReadRegisterAsync,
+		.WriteRegisterAsync  = Drv_TMP117_WriteRegisterAsync,
+		.SetMode             = Drv_TMP117_SetMode,
+		.SetAveraging        = Drv_TMP117_SetAveraging,
+		.SetConversionCycle  = Drv_TMP117_SetConversionCycle,
+		.SetAlertConfig      = Drv_TMP117_SetAlertConfig,
+		.SetHighLimit        = Drv_TMP117_SetHighLimit,
+		.SetLowLimit         = Drv_TMP117_SetLowLimit,
+		.SetTemperatureOffset = Drv_TMP117_SetTemperatureOffset,
+		.SetEepromUnlock     = Drv_TMP117_SetEepromUnlock,
+		.WriteEepromAsync    = Drv_TMP117_WriteEepromAsync,
+		.SoftResetAsync      = Drv_TMP117_SoftResetAsync,
+		.GeneralCallResetAsync = Drv_TMP117_GeneralCallResetAsync,
+		.AlertResponseAsync  = Drv_TMP117_AlertResponseAsync,
+		.GetStatus           = Drv_TMP117_GetStatus,
+		.GetWaitState        = Drv_TMP117_GetWaitState,
+		.GetLastError        = Drv_TMP117_GetLastError,
+		.IsReady             = Drv_TMP117_IsReady,
+		.Process             = Drv_TMP117_Process,
+		.GetTemperatureC     = Drv_TMP117_GetTemperatureC,
+		.GetRegisterShadow   = Drv_TMP117_GetRegisterShadow,
+		.IsDataReady         = Drv_TMP117_IsDataReady,
+		.IsEepromBusy        = Drv_TMP117_IsEepromBusy,
+		.GetAlertResponseByte = Drv_TMP117_GetAlertResponseByte,
 };
 
 /**
@@ -1206,10 +1251,19 @@ TimerTimeOut sTmp117WaiteTimer;
  */
 void Drv_TMP117_MemRxCpltCallback(Tmp117_Handle_t *handle)
 {
-    uint16_t value;
-    value = (uint16_t)(((uint16_t)handle->io_buffer[0] << 8) | handle->io_buffer[1]);
-    tmp117_cache_register_read(handle, handle->pending_reg, value);
-    tmp117_mark_complete(handle);
+	volatile Tmp117_Handle_t *vhandle;
+	uint16_t value;
+
+	if (NULL == handle)
+	{
+		return;
+	}
+
+	vhandle = (volatile Tmp117_Handle_t *)(void *)handle;
+	value = (uint16_t)(((uint16_t)vhandle->io_buffer[TMP117_BUFFER_INDEX_0] << TMP117_REG_BYTE_MSB_SHIFT) |
+			(uint16_t)vhandle->io_buffer[TMP117_BUFFER_INDEX_1]);
+	tmp117_cache_register_read(handle, vhandle->pending_reg, value);
+	tmp117_mark_complete(handle);
 }
 
 /**
@@ -1225,32 +1279,40 @@ void Drv_TMP117_MemRxCpltCallback(Tmp117_Handle_t *handle)
  */
 void Drv_TMP117_MemTxCpltCallback(Tmp117_Handle_t *handle)
 {
-    tmp117_cache_register_write(handle, handle->pending_reg, handle->pending_value);
+	volatile Tmp117_Handle_t *vhandle;
 
-    if ((TMP117_REG_CONFIGURATION == handle->pending_reg) &&
-        ((handle->pending_value & TMP117_CONFIG_SOFT_RESET) != 0U))
-    {
-        tmp117_reset_cache_defaults(handle);
-        handle->state         = TMP117_STATE_POST_RESET_DELAY;
-        handle->status        = TMP117_STATUS_BUSY;
-        handle->active_op     = TMP117_OP_NONE;
-        TimeOut_Init(&sTmp117WaiteTimer);
-        TimeOut_Start(&sTmp117WaiteTimer, TMP117_SOFT_RESET_TIME_MS);
-        return;
-    }
+	if (NULL == handle)
+	{
+		return;
+	}
 
-    if (((handle->cache.eeprom_unlock & TMP117_EEPROM_UNLOCK_BIT) != 0U) &&
-        tmp117_is_eeprom_register(handle->pending_reg))
-    {
-        handle->cache.eeprom_busy = true;
-        handle->state = TMP117_STATE_EEPROM_WRITE_CYCLE;
-        handle->status = TMP117_STATUS_WRITE_CYCLE;
-        TimeOut_Init(&sTmp117WaiteTimer);
-        TimeOut_Start(&sTmp117WaiteTimer, TMP117_EEPROM_PROGRAM_TIME_MS);
-        return;
-    }
+	vhandle = (volatile Tmp117_Handle_t *)(void *)handle;
+	tmp117_cache_register_write(handle, vhandle->pending_reg, vhandle->pending_value);
 
-    tmp117_mark_complete(handle);
+	if ((TMP117_REG_CONFIGURATION == vhandle->pending_reg) &&
+			((vhandle->pending_value & TMP117_CONFIG_SOFT_RESET) != 0U))
+	{
+		tmp117_reset_cache_defaults(handle);
+		vhandle->state         = TMP117_STATE_POST_RESET_DELAY;
+		vhandle->status        = TMP117_STATUS_BUSY;
+		vhandle->active_op     = TMP117_OP_NONE;
+		TimeOut_Init(&sTmp117WaiteTimer);
+		TimeOut_Start(&sTmp117WaiteTimer, TMP117_SOFT_RESET_TIME_MS);
+		return;
+	}
+
+	if (((vhandle->cache.eeprom_unlock & TMP117_EEPROM_UNLOCK_BIT) != 0U) &&
+			tmp117_is_eeprom_register(vhandle->pending_reg))
+	{
+		vhandle->cache.eeprom_busy = true;
+		vhandle->state = TMP117_STATE_EEPROM_WRITE_CYCLE;
+		vhandle->status = TMP117_STATUS_WRITE_CYCLE;
+		TimeOut_Init(&sTmp117WaiteTimer);
+		TimeOut_Start(&sTmp117WaiteTimer, TMP117_EEPROM_PROGRAM_TIME_MS);
+		return;
+	}
+
+	tmp117_mark_complete(handle);
 }
 
 /**
@@ -1264,18 +1326,27 @@ void Drv_TMP117_MemTxCpltCallback(Tmp117_Handle_t *handle)
  */
 void Drv_TMP117_MasterTxCpltCallback(Tmp117_Handle_t *handle)
 {
-    if (TMP117_OP_GENERAL_CALL_RESET == handle->active_op)
-    {
-        tmp117_reset_cache_defaults(handle);
-        handle->state         = TMP117_STATE_POST_RESET_DELAY;
-        handle->status        = TMP117_STATUS_BUSY;
-        handle->active_op     = TMP117_OP_NONE;
-        TimeOut_Init(&sTmp117WaiteTimer);
-        TimeOut_Start(&sTmp117WaiteTimer, TMP117_POWER_UP_TIME_MS);
-        return;
-    }
+	volatile Tmp117_Handle_t *vhandle;
 
-    tmp117_mark_complete(handle);
+	if (NULL == handle)
+	{
+		return;
+	}
+
+	vhandle = (volatile Tmp117_Handle_t *)(void *)handle;
+
+	if (TMP117_OP_GENERAL_CALL_RESET == vhandle->active_op)
+	{
+		tmp117_reset_cache_defaults(handle);
+		vhandle->state         = TMP117_STATE_POST_RESET_DELAY;
+		vhandle->status        = TMP117_STATUS_BUSY;
+		vhandle->active_op     = TMP117_OP_NONE;
+		TimeOut_Init(&sTmp117WaiteTimer);
+		TimeOut_Start(&sTmp117WaiteTimer, TMP117_POWER_UP_TIME_MS);
+		return;
+	}
+
+	tmp117_mark_complete(handle);
 }
 
 /**
@@ -1288,8 +1359,16 @@ void Drv_TMP117_MasterTxCpltCallback(Tmp117_Handle_t *handle)
  */
 void Drv_TMP117_MasterRxCpltCallback(Tmp117_Handle_t *handle)
 {
-    handle->alert_response = handle->master_buffer[0];
-    tmp117_mark_complete(handle);
+	volatile Tmp117_Handle_t *vhandle;
+
+	if (NULL == handle)
+	{
+		return;
+	}
+
+	vhandle = (volatile Tmp117_Handle_t *)(void *)handle;
+	vhandle->alert_response = vhandle->master_buffer[TMP117_BUFFER_INDEX_0];
+	tmp117_mark_complete(handle);
 }
 
 /**
@@ -1302,5 +1381,5 @@ void Drv_TMP117_MasterRxCpltCallback(Tmp117_Handle_t *handle)
  */
 void Drv_TMP117_ErrorCallback(Tmp117_Handle_t *handle)
 {
-    tmp117_mark_error(handle);
+	tmp117_mark_error(handle);
 }

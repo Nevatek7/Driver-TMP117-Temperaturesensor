@@ -1,8 +1,11 @@
 /**
- * @file Drv_TMP117.h
- * @brief Non-blocking, platform-independent TMP117 temperature sensor driver
- *        public interface.
- *
+ ******************************************************************************
+ * @file    Drv_TMP117.h
+ * @author  JKM
+ * @brief   Non-blocking, platform-independent TMP117 temperature sensor driver
+ *          public interface.
+ * @date    2026-08-10
+ ******************************************************************************
  * @details
  * This module provides a state-machine based TMP117 driver that is entirely
  * hardware-independent: it never references a microcontroller vendor's HAL
@@ -17,6 +20,16 @@
  * clear and reviewable. This style is intended to align with MISRA C:2012 /
  * AMD1:2023 documentation practices by favouring deterministic behaviour,
  * explicit ownership, and unambiguous interface contracts.
+ ******************************************************************************
+ * @attention
+ *
+ * Copyright (c) 2026 JKM. All rights reserved.
+ *
+ * Ported for STM32F44 ISR/async use.
+ *
+ * @note This code is compliant with MISRA C:2012 guidelines.
+ *
+ ******************************************************************************
  */
 
 #ifndef DRV_TMP117_H
@@ -60,33 +73,46 @@ extern "C" {
 /* Configuration register bit fields                                          */
 /* -------------------------------------------------------------------------- */
 
+/** @brief Configuration-register field bit positions. */
+#define TMP117_CONFIG_HIGH_ALERT_POS       (15U)
+#define TMP117_CONFIG_LOW_ALERT_POS        (14U)
+#define TMP117_CONFIG_DATA_READY_POS       (13U)
+#define TMP117_CONFIG_EEPROM_BUSY_POS      (12U)
+#define TMP117_CONFIG_MODE_POS             (10U)
+#define TMP117_CONFIG_CONV_POS             (7U)
+#define TMP117_CONFIG_AVG_POS              (5U)
+#define TMP117_CONFIG_THERM_MODE_POS       (4U)
+#define TMP117_CONFIG_ALERT_POLARITY_POS   (3U)
+#define TMP117_CONFIG_ALERT_SELECT_POS     (2U)
+#define TMP117_CONFIG_SOFT_RESET_POS       (1U)
+
 /** @brief High alert status flag bit. */
-#define TMP117_CONFIG_HIGH_ALERT           (1U << 15)
+#define TMP117_CONFIG_HIGH_ALERT           (1U << TMP117_CONFIG_HIGH_ALERT_POS)
 /** @brief Low alert status flag bit. */
-#define TMP117_CONFIG_LOW_ALERT            (1U << 14)
+#define TMP117_CONFIG_LOW_ALERT            (1U << TMP117_CONFIG_LOW_ALERT_POS)
 /** @brief Data ready status flag bit. */
-#define TMP117_CONFIG_DATA_READY           (1U << 13)
+#define TMP117_CONFIG_DATA_READY           (1U << TMP117_CONFIG_DATA_READY_POS)
 /** @brief EEPROM busy status flag bit. */
-#define TMP117_CONFIG_EEPROM_BUSY          (1U << 12)
+#define TMP117_CONFIG_EEPROM_BUSY          (1U << TMP117_CONFIG_EEPROM_BUSY_POS)
 /** @brief Conversion mode field mask. */
-#define TMP117_CONFIG_MODE_MASK            (3U << 10)
+#define TMP117_CONFIG_MODE_MASK            (3U << TMP117_CONFIG_MODE_POS)
 /** @brief Conversion cycle field mask. */
-#define TMP117_CONFIG_CONV_MASK            (7U << 7)
+#define TMP117_CONFIG_CONV_MASK            (7U << TMP117_CONFIG_CONV_POS)
 /** @brief Averaging field mask. */
-#define TMP117_CONFIG_AVG_MASK             (3U << 5)
+#define TMP117_CONFIG_AVG_MASK             (3U << TMP117_CONFIG_AVG_POS)
 /** @brief Therm mode select bit. */
-#define TMP117_CONFIG_THERM_MODE           (1U << 4)
+#define TMP117_CONFIG_THERM_MODE           (1U << TMP117_CONFIG_THERM_MODE_POS)
 /** @brief ALERT output polarity select bit. */
-#define TMP117_CONFIG_ALERT_POLARITY       (1U << 3)
+#define TMP117_CONFIG_ALERT_POLARITY       (1U << TMP117_CONFIG_ALERT_POLARITY_POS)
 /** @brief ALERT output source select bit. */
-#define TMP117_CONFIG_ALERT_SELECT         (1U << 2)
+#define TMP117_CONFIG_ALERT_SELECT         (1U << TMP117_CONFIG_ALERT_SELECT_POS)
 /** @brief Software reset command bit. */
-#define TMP117_CONFIG_SOFT_RESET           (1U << 1)
+#define TMP117_CONFIG_SOFT_RESET           (1U << TMP117_CONFIG_SOFT_RESET_POS)
 
 /** @brief EEPROM unlock bit in the EEPROM unlock register. */
-#define TMP117_EEPROM_UNLOCK_BIT           (1U << 15)
+#define TMP117_EEPROM_UNLOCK_BIT           (1U << 15U)
 /** @brief EEPROM busy mirror bit in the EEPROM unlock register. */
-#define TMP117_EEPROM_UNLOCK_BUSY_BIT      (1U << 14)
+#define TMP117_EEPROM_UNLOCK_BUSY_BIT      (1U << 14U)
 
 /* -------------------------------------------------------------------------- */
 /* Constants                                                                  */
@@ -94,14 +120,18 @@ extern "C" {
 
 /** @brief Expected TMP117 device identifier. */
 #define TMP117_DEVICE_ID_VALUE             (0x0117U)
-/** @brief Temperature register LSB value in degrees Celsius. */
-#define TMP117_RESOLUTION_C            (0.0078125f)
-#define TMP117_MAX_TEMP_C     			  150.0F
-#define TMP117_MIN_TEMP_C     			  -55.0F
+/** @brief Temperature LSB in degrees Celsius. */
+#define TMP117_TEMP_LSB_CELSIUS            (0.0078125F)
+/** @brief Backward-compatible alias for temperature LSB in degrees Celsius. */
+#define TMP117_RESOLUTION_C                (TMP117_TEMP_LSB_CELSIUS)
+#define TMP117_MAX_TEMP_C                  (150.0F)
+#define TMP117_MIN_TEMP_C                  (-55.0F)
 /** @brief Minimum power-up delay used by the driver, in milliseconds. */
 #define TMP117_POWER_UP_TIME_MS            (2U)
 /** @brief Minimum error-timeout delay used by the driver, in milliseconds. */
-#define TMP117_ERROR_TIME_OUT             (10000U)
+#define TMP117_ERROR_TIMEOUT_MS            (10000U)
+/** @brief Backward-compatible alias for the error-timeout delay macro. */
+#define TMP117_ERROR_TIME_OUT              (TMP117_ERROR_TIMEOUT_MS)
 /** @brief Software reset completion delay used by the driver, in milliseconds. */
 #define TMP117_SOFT_RESET_TIME_MS          (2U)
 /** @brief EEPROM programming completion delay from the datasheet, in milliseconds. */
@@ -123,15 +153,33 @@ extern "C" {
 /** @brief SMBus alert response address. */
 #define TMP117_ALERT_RESPONSE_ADDRESS      (0x0CU)
 
+/** @brief Generic transfer and encoding helper constants. */
+#define TMP117_REG_TRANSFER_SIZE_BYTES     (2U)
+#define TMP117_MASTER_TRANSFER_SIZE_BYTES  (1U)
+#define TMP117_I2C_ADDR_SHIFT              (1U)
+#define TMP117_REG_BYTE_MSB_SHIFT          (8U)
+#define TMP117_REG_BYTE_MASK               (0x00FFU)
+#define TMP117_BUFFER_INDEX_0              (0U)
+#define TMP117_BUFFER_INDEX_1              (1U)
+#define TMP117_EEPROM_INDEX_1              (1U)
+#define TMP117_EEPROM_INDEX_2              (2U)
+#define TMP117_EEPROM_INDEX_3              (3U)
+
+/** @brief TMP117 power-on default register image values. */
+#define TMP117_DEFAULT_TEMP_RESULT_RAW     (0x8000U)
+#define TMP117_DEFAULT_THIGH_LIMIT_RAW     (0x6000U)
+#define TMP117_DEFAULT_TLOW_LIMIT_RAW      (0x8000U)
+#define TMP117_DEFAULT_CONFIGURATION_RAW   (0x0220U)
+
 /* -------------------------------------------------------------------------- */
 /* Types                                                                      */
 /* -------------------------------------------------------------------------- */
 
 typedef enum
 {
-    DRV_TMP117_API_OK    = 0U, /**< Request accepted / completed successfully. */
-    DRV_TMP117_API_ERROR = 1U, /**< Request rejected due to an invalid argument or state. */
-    DRV_TMP117_API_BUSY  = 2U  /**< Driver is not ready to accept a new request. */
+	DRV_TMP117_API_OK    = 0U, /**< Request accepted / completed successfully. */
+	DRV_TMP117_API_ERROR = 1U, /**< Request rejected due to an invalid argument or state. */
+	DRV_TMP117_API_BUSY  = 2U  /**< Driver is not ready to accept a new request. */
 } Drv_TMP117_ApiStatus_t;
 
 /**
@@ -139,10 +187,10 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_MODE_CONTINUOUS = 0U,    /**< Continuous conversion mode. */
-    TMP117_MODE_SHUTDOWN   = 1U,    /**< Shutdown mode. */
-    TMP117_MODE_CONTINUOUS_ALT = 2U,/**< Alternate encoding that reads back as continuous mode. */
-    TMP117_MODE_ONE_SHOT   = 3U     /**< One-shot conversion mode. */
+	TMP117_MODE_CONTINUOUS = 0U,    /**< Continuous conversion mode. */
+	TMP117_MODE_SHUTDOWN   = 1U,    /**< Shutdown mode. */
+	TMP117_MODE_CONTINUOUS_ALT = 2U,/**< Alternate encoding that reads back as continuous mode. */
+	TMP117_MODE_ONE_SHOT   = 3U     /**< One-shot conversion mode. */
 } Tmp117_ConversionMode_t;
 
 /**
@@ -150,10 +198,10 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_AVG_NONE = 0U, /**< No averaging. */
-    TMP117_AVG_8    = 1U, /**< Average 8 conversions. */
-    TMP117_AVG_32   = 2U, /**< Average 32 conversions. */
-    TMP117_AVG_64   = 3U  /**< Average 64 conversions. */
+	TMP117_AVG_NONE = 0U, /**< No averaging. */
+	TMP117_AVG_8    = 1U, /**< Average 8 conversions. */
+	TMP117_AVG_32   = 2U, /**< Average 32 conversions. */
+	TMP117_AVG_64   = 3U  /**< Average 64 conversions. */
 } Tmp117_Averaging_t;
 
 /**
@@ -161,14 +209,14 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_CONV_15MS5 = 0U, /**< 15.5 ms cycle. */
-    TMP117_CONV_125MS = 1U, /**< 125 ms cycle. */
-    TMP117_CONV_250MS = 2U, /**< 250 ms cycle. */
-    TMP117_CONV_500MS = 3U, /**< 500 ms cycle. */
-    TMP117_CONV_1S    = 4U, /**< 1 s cycle. */
-    TMP117_CONV_4S    = 5U, /**< 4 s cycle. */
-    TMP117_CONV_8S    = 6U, /**< 8 s cycle. */
-    TMP117_CONV_16S   = 7U  /**< 16 s cycle. */
+	TMP117_CONV_15MS5 = 0U, /**< 15.5 ms cycle. */
+	TMP117_CONV_125MS = 1U, /**< 125 ms cycle. */
+	TMP117_CONV_250MS = 2U, /**< 250 ms cycle. */
+	TMP117_CONV_500MS = 3U, /**< 500 ms cycle. */
+	TMP117_CONV_1S    = 4U, /**< 1 s cycle. */
+	TMP117_CONV_4S    = 5U, /**< 4 s cycle. */
+	TMP117_CONV_8S    = 6U, /**< 8 s cycle. */
+	TMP117_CONV_16S   = 7U  /**< 16 s cycle. */
 } Tmp117_ConversionCycle_t;
 
 /**
@@ -176,8 +224,8 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_ALERT_MODE = 0U, /**< Window alert mode. */
-    TMP117_THERM_MODE = 1U  /**< Thermostat mode. */
+	TMP117_ALERT_MODE = 0U, /**< Window alert mode. */
+	TMP117_THERM_MODE = 1U  /**< Thermostat mode. */
 } Tmp117_AlertMode_t;
 
 /**
@@ -185,8 +233,8 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_ALERT_ACTIVE_LOW  = 0U, /**< Active-low ALERT output. */
-    TMP117_ALERT_ACTIVE_HIGH = 1U  /**< Active-high ALERT output. */
+	TMP117_ALERT_ACTIVE_LOW  = 0U, /**< Active-low ALERT output. */
+	TMP117_ALERT_ACTIVE_HIGH = 1U  /**< Active-high ALERT output. */
 } Tmp117_AlertPolarity_t;
 
 /**
@@ -194,8 +242,8 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_ALERT_PIN_ALERTS     = 0U, /**< ALERT pin reflects alert flags. */
-    TMP117_ALERT_PIN_DATA_READY = 1U  /**< ALERT pin reflects data-ready flag. */
+	TMP117_ALERT_PIN_ALERTS     = 0U, /**< ALERT pin reflects alert flags. */
+	TMP117_ALERT_PIN_DATA_READY = 1U  /**< ALERT pin reflects data-ready flag. */
 } Tmp117_AlertPinMode_t;
 
 /**
@@ -203,12 +251,12 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_STATUS_UNINIT = 0U, /**< Driver is not initialized. */
-    TMP117_STATUS_IDLE,        /**< Driver is ready for a new request. */
-    TMP117_STATUS_BUSY,        /**< Driver is processing a bus request. */
-    TMP117_STATUS_WRITE_CYCLE, /**< EEPROM programming cycle is in progress. */
-    TMP117_STATUS_COMPLETE,    /**< Last request completed successfully. */
-    TMP117_STATUS_ERROR        /**< Driver detected an error. */
+	TMP117_STATUS_UNINIT = 0U, /**< Driver is not initialized. */
+	TMP117_STATUS_IDLE,        /**< Driver is ready for a new request. */
+	TMP117_STATUS_BUSY,        /**< Driver is processing a bus request. */
+	TMP117_STATUS_WRITE_CYCLE, /**< EEPROM programming cycle is in progress. */
+	TMP117_STATUS_COMPLETE,    /**< Last request completed successfully. */
+	TMP117_STATUS_ERROR        /**< Driver detected an error. */
 } Tmp117_Status_t;
 
 /**
@@ -221,13 +269,13 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_WAIT_UNINITIALIZED = 0U, /**< Driver has not been initialized. */
-    TMP117_WAIT_READY,              /**< Driver can accept a new request. */
-    TMP117_WAIT_BUSY,               /**< A request is being started or processed. */
-    TMP117_WAITING_FOR_TRANSFER,    /**< Waiting for an interrupt callback. */
-    TMP117_WAITING_FOR_DEVICE,      /**< Waiting for the device's internal cycle. */
-    TMP117_WAIT_COMPLETE,           /**< The most recent request completed. */
-    TMP117_WAIT_ERROR               /**< The driver is in a fault state. */
+	TMP117_WAIT_UNINITIALIZED = 0U, /**< Driver has not been initialized. */
+	TMP117_WAIT_READY,              /**< Driver can accept a new request. */
+	TMP117_WAIT_BUSY,               /**< A request is being started or processed. */
+	TMP117_WAITING_FOR_TRANSFER,    /**< Waiting for an interrupt callback. */
+	TMP117_WAITING_FOR_DEVICE,      /**< Waiting for the device's internal cycle. */
+	TMP117_WAIT_COMPLETE,           /**< The most recent request completed. */
+	TMP117_WAIT_ERROR               /**< The driver is in a fault state. */
 } Tmp117_WaitState_t;
 
 /**
@@ -235,20 +283,20 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_STATE_UNINITIALIZED = 0U,
-    TMP117_STATE_STARTUP_DELAY,
-    TMP117_STATE_IDLE,
-    TMP117_STATE_START_MEM_READ,
-    TMP117_STATE_WAIT_MEM_READ,
-    TMP117_STATE_START_MEM_WRITE,
-    TMP117_STATE_WAIT_MEM_WRITE,
-    TMP117_STATE_START_MASTER_TX,
-    TMP117_STATE_WAIT_MASTER_TX,
-    TMP117_STATE_EEPROM_WRITE_CYCLE,
-    TMP117_STATE_START_MASTER_RX,
-    TMP117_STATE_WAIT_MASTER_RX,
-    TMP117_STATE_POST_RESET_DELAY,
-    TMP117_STATE_ERROR
+	TMP117_STATE_UNINITIALIZED = 0U,
+	TMP117_STATE_STARTUP_DELAY,
+	TMP117_STATE_IDLE,
+	TMP117_STATE_START_MEM_READ,
+	TMP117_STATE_WAIT_MEM_READ,
+	TMP117_STATE_START_MEM_WRITE,
+	TMP117_STATE_WAIT_MEM_WRITE,
+	TMP117_STATE_START_MASTER_TX,
+	TMP117_STATE_WAIT_MASTER_TX,
+	TMP117_STATE_EEPROM_WRITE_CYCLE,
+	TMP117_STATE_START_MASTER_RX,
+	TMP117_STATE_WAIT_MASTER_RX,
+	TMP117_STATE_POST_RESET_DELAY,
+	TMP117_STATE_ERROR
 } Tmp117_State_t;
 
 /**
@@ -256,11 +304,11 @@ typedef enum
  */
 typedef enum
 {
-    TMP117_OP_NONE = 0U,         /**< No operation is active. */
-    TMP117_OP_READ_REG,          /**< Register read is active. */
-    TMP117_OP_WRITE_REG,         /**< Register write is active. */
-    TMP117_OP_GENERAL_CALL_RESET,/**< General-call reset is active. */
-    TMP117_OP_ALERT_RESPONSE     /**< SMBus alert response read is active. */
+	TMP117_OP_NONE = 0U,         /**< No operation is active. */
+	TMP117_OP_READ_REG,          /**< Register read is active. */
+	TMP117_OP_WRITE_REG,         /**< Register write is active. */
+	TMP117_OP_GENERAL_CALL_RESET,/**< General-call reset is active. */
+	TMP117_OP_ALERT_RESPONSE     /**< SMBus alert response read is active. */
 } Tmp117_Operation_t;
 
 /**
@@ -268,21 +316,21 @@ typedef enum
  */
 typedef struct
 {
-    uint16_t config;           /**< Cached configuration register value. */
-    uint16_t high_limit_raw;   /**< Cached high-limit register value. */
-    uint16_t low_limit_raw;    /**< Cached low-limit register value. */
-    uint16_t temp_offset_raw;  /**< Cached temperature offset register value. */
-    uint16_t eeprom_unlock;    /**< Cached EEPROM unlock register value. */
-    uint16_t eeprom1;          /**< Cached EEPROM1 register value. */
-    uint16_t eeprom2;          /**< Cached EEPROM2 register value. */
-    uint16_t eeprom3;          /**< Cached EEPROM3 register value. */
-    uint16_t device_id;        /**< Cached device ID register value. */
-    uint16_t temperature_raw;  /**< Cached raw temperature register value. */
-    float temperature_c;       /**< Cached converted temperature in degrees Celsius. */
-    bool data_ready;           /**< Cached data-ready flag state. */
-    bool high_alert;           /**< Cached high-alert flag state. */
-    bool low_alert;            /**< Cached low-alert flag state. */
-    bool eeprom_busy;          /**< Cached EEPROM-busy flag state. */
+	uint16_t config;           /**< Cached configuration register value. */
+	uint16_t high_limit_raw;   /**< Cached high-limit register value. */
+	uint16_t low_limit_raw;    /**< Cached low-limit register value. */
+	uint16_t temp_offset_raw;  /**< Cached temperature offset register value. */
+	uint16_t eeprom_unlock;    /**< Cached EEPROM unlock register value. */
+	uint16_t eeprom1;          /**< Cached EEPROM1 register value. */
+	uint16_t eeprom2;          /**< Cached EEPROM2 register value. */
+	uint16_t eeprom3;          /**< Cached EEPROM3 register value. */
+	uint16_t device_id;        /**< Cached device ID register value. */
+	uint16_t temperature_raw;  /**< Cached raw temperature register value. */
+	float temperature_c;       /**< Cached converted temperature in degrees Celsius. */
+	bool data_ready;           /**< Cached data-ready flag state. */
+	bool high_alert;           /**< Cached high-alert flag state. */
+	bool low_alert;            /**< Cached low-alert flag state. */
+	bool eeprom_busy;          /**< Cached EEPROM-busy flag state. */
 } Tmp117_RegisterCache_t;
 
 /**
@@ -294,13 +342,13 @@ typedef struct
  */
 typedef enum
 {
-    DRV_TMP117_PLATFORM_OK    = 0U, /**< Platform call accepted / completed successfully. */
-    DRV_TMP117_PLATFORM_ERROR = 1U, /**< Platform call failed. */
-    DRV_TMP117_PLATFORM_BUSY  = 2U  /**< Underlying bus peripheral is busy. */
+	DRV_TMP117_PLATFORM_OK    = 0U, /**< Platform call accepted / completed successfully. */
+	DRV_TMP117_PLATFORM_ERROR = 1U, /**< Platform call failed. */
+	DRV_TMP117_PLATFORM_BUSY  = 2U  /**< Underlying bus peripheral is busy. */
 } Drv_TMP117_PlatformStatus_t;
 typedef struct
 {
-    void *i2c_handle; /**< Pointer to the platform-specific I2C handle. */
+	void *i2c_handle; /**< Pointer to the platform-specific I2C handle. */
 } Drv_TMP117_PlatformData_t;
 /**
  * @brief TMP117 driver instance data.
@@ -309,40 +357,40 @@ typedef struct
  */
 typedef struct Tmp117_Handle_s
 {
-    volatile Tmp117_Status_t status;         /**< Public driver status. */
-    volatile Tmp117_State_t state;           /**< Internal state-machine state. */
-    volatile Tmp117_Operation_t active_op;   /**< Current operation type. */
-    void *hi2c;                              /**< Opaque platform-specific bus handle (e.g., an
+	Tmp117_Status_t status;                  /**< Public driver status. */
+	Tmp117_State_t state;                    /**< Internal state-machine state. */
+	Tmp117_Operation_t active_op;            /**< Current operation type. */
+	void *hi2c;                              /**< Opaque platform-specific bus handle (e.g., an
                                                    I2C peripheral handle). Never dereferenced by
                                                    this generic driver: it is only stored, passed
                                                    back to the platform interface, and compared by
                                                    pointer value to match interrupt callbacks to
                                                    this instance. Owned and interpreted solely by
                                                    the platform layer (see Drv_TMP117Platform.c). */
-    uint16_t i2c_addr;                       /**< 7-bit TMP117 device address. */
-    volatile uint8_t io_buffer[2];           /**< Two-byte register transfer buffer. */
-    volatile uint8_t master_buffer[2];       /**< Buffer for non-register master transfers. */
-    volatile uint8_t pending_reg;            /**< Register address associated with the active request. */
-    volatile uint16_t pending_value;         /**< Register value associated with the active write. */
-    volatile uint8_t alert_response;         /**< Last SMBus alert-response byte received. */
-    volatile uint32_t last_error;            /**< Last platform-reported error code (see platform_api->GetError()). */
-    volatile Tmp117_RegisterCache_t cache;   /**< Cached register image and decoded state. */
-    Drv_TMP117_PlatformData_t platform_data; /**< Platform-specific data. */
-    const struct Drv_TMP117_PlatformInterface_s *platform_api; /**< Pointer to the platform interface. */
+	uint16_t i2c_addr;                       /**< 7-bit TMP117 device address. */
+	uint8_t io_buffer[2];                    /**< Two-byte register transfer buffer. */
+	uint8_t master_buffer[2];                /**< Buffer for non-register master transfers. */
+	uint8_t pending_reg;                     /**< Register address associated with the active request. */
+	uint16_t pending_value;                  /**< Register value associated with the active write. */
+	uint8_t alert_response;                  /**< Last SMBus alert-response byte received. */
+	uint32_t last_error;                     /**< Last platform-reported error code (see platform_api->GetError()). */
+	Tmp117_RegisterCache_t cache;            /**< Cached register image and decoded state. */
+	Drv_TMP117_PlatformData_t platform_data; /**< Platform-specific data. */
+	const struct Drv_TMP117_PlatformInterface_s *platform_api; /**< Pointer to the platform interface. */
 } Tmp117_Handle_t;
 
 typedef struct Drv_TMP117_PlatformInterface_s
 {
-    /** @brief Start a non-blocking, interrupt-driven register (memory) read. */
-    Drv_TMP117_PlatformStatus_t (*Mem_Read_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t MemAddress, uint8_t *pData, uint16_t Size);
-    /** @brief Start a non-blocking, interrupt-driven register (memory) write. */
-    Drv_TMP117_PlatformStatus_t (*Mem_Write_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t MemAddress, uint8_t *pData, uint16_t Size);
-    /** @brief Start a non-blocking, interrupt-driven raw master transmit (no register address phase). */
-    Drv_TMP117_PlatformStatus_t (*Master_Transmit_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t *pData, uint16_t Size);
-    /** @brief Start a non-blocking, interrupt-driven raw master receive (no register address phase). */
-    Drv_TMP117_PlatformStatus_t (*Master_Receive_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t *pData, uint16_t Size);
-    /** @brief Retrieve the platform-specific error code for the most recent bus fault. */
-    uint32_t (*GetError)(Drv_TMP117_PlatformData_t *platform_data);
+	/** @brief Start a non-blocking, interrupt-driven register (memory) read. */
+	Drv_TMP117_PlatformStatus_t (*Mem_Read_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t MemAddress, uint8_t *pData, uint16_t Size);
+	/** @brief Start a non-blocking, interrupt-driven register (memory) write. */
+	Drv_TMP117_PlatformStatus_t (*Mem_Write_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t MemAddress, uint8_t *pData, uint16_t Size);
+	/** @brief Start a non-blocking, interrupt-driven raw master transmit (no register address phase). */
+	Drv_TMP117_PlatformStatus_t (*Master_Transmit_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t *pData, uint16_t Size);
+	/** @brief Start a non-blocking, interrupt-driven raw master receive (no register address phase). */
+	Drv_TMP117_PlatformStatus_t (*Master_Receive_IT)(Drv_TMP117_PlatformData_t *platform_data, uint16_t DevAddress, uint8_t *pData, uint16_t Size);
+	/** @brief Retrieve the platform-specific error code for the most recent bus fault. */
+	uint32_t (*GetError)(Drv_TMP117_PlatformData_t *platform_data);
 } Drv_TMP117_PlatformInterface_t;
 
 /**
@@ -350,32 +398,32 @@ typedef struct Drv_TMP117_PlatformInterface_s
  */
 typedef struct
 {
-    Drv_TMP117_ApiStatus_t (*Init)(Tmp117_Handle_t *handle, void *bus_handle, uint16_t i2c_addr, const Drv_TMP117_PlatformInterface_t *platform_api); /**< @see Drv_TMP117_Init() */
-    Drv_TMP117_ApiStatus_t (*ReadTemperatureAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_ReadTemperatureAsync() */
-    Drv_TMP117_ApiStatus_t (*ReadRegisterAsync)(Tmp117_Handle_t *handle, uint8_t reg); /**< @see Drv_TMP117_ReadRegisterAsync() */
-    Drv_TMP117_ApiStatus_t (*WriteRegisterAsync)(Tmp117_Handle_t *handle, uint8_t reg, uint16_t value); /**< @see Drv_TMP117_WriteRegisterAsync() */
-    Drv_TMP117_ApiStatus_t (*SetMode)(Tmp117_Handle_t *handle, Tmp117_ConversionMode_t mode); /**< @see Drv_TMP117_SetMode() */
-    Drv_TMP117_ApiStatus_t (*SetAveraging)(Tmp117_Handle_t *handle, Tmp117_Averaging_t avg); /**< @see Drv_TMP117_SetAveraging() */
-    Drv_TMP117_ApiStatus_t (*SetConversionCycle)(Tmp117_Handle_t *handle, Tmp117_ConversionCycle_t cycle); /**< @see Drv_TMP117_SetConversionCycle() */
-    Drv_TMP117_ApiStatus_t (*SetAlertConfig)(Tmp117_Handle_t *handle, Tmp117_AlertMode_t mode, Tmp117_AlertPolarity_t polarity, Tmp117_AlertPinMode_t pin_mode); /**< @see Drv_TMP117_SetAlertConfig() */
-    Drv_TMP117_ApiStatus_t (*SetHighLimit)(Tmp117_Handle_t *handle, float temp_c); /**< @see Drv_TMP117_SetHighLimit() */
-    Drv_TMP117_ApiStatus_t (*SetLowLimit)(Tmp117_Handle_t *handle, float temp_c); /**< @see Drv_TMP117_SetLowLimit() */
-    Drv_TMP117_ApiStatus_t (*SetTemperatureOffset)(Tmp117_Handle_t *handle, float temp_c); /**< @see Drv_TMP117_SetTemperatureOffset() */
-    Drv_TMP117_ApiStatus_t (*SetEepromUnlock)(Tmp117_Handle_t *handle, bool unlocked); /**< @see Drv_TMP117_SetEepromUnlock() */
-    Drv_TMP117_ApiStatus_t (*WriteEepromAsync)(Tmp117_Handle_t *handle, uint8_t eeprom_index, uint16_t value); /**< @see Drv_TMP117_WriteEepromAsync() */
-    Drv_TMP117_ApiStatus_t (*SoftResetAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_SoftResetAsync() */
-    Drv_TMP117_ApiStatus_t (*GeneralCallResetAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GeneralCallResetAsync() */
-    Drv_TMP117_ApiStatus_t (*AlertResponseAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_AlertResponseAsync() */
-    Tmp117_Status_t (*GetStatus)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetStatus() */
-    Tmp117_WaitState_t (*GetWaitState)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetWaitState() */
-    uint32_t (*GetLastError)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetLastError() */
-    bool (*IsReady)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_IsReady() */
-    void (*Process)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_Process() */
-    float (*GetTemperatureC)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetTemperatureC() */
-    uint16_t (*GetRegisterShadow)(const Tmp117_Handle_t *handle, uint8_t reg); /**< @see Drv_TMP117_GetRegisterShadow() */
-    bool (*IsDataReady)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_IsDataReady() */
-    bool (*IsEepromBusy)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_IsEepromBusy() */
-    uint8_t (*GetAlertResponseByte)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetAlertResponseByte() */
+	Drv_TMP117_ApiStatus_t (*Init)(Tmp117_Handle_t *handle, void *bus_handle, uint16_t i2c_addr, const Drv_TMP117_PlatformInterface_t *platform_api); /**< @see Drv_TMP117_Init() */
+	Drv_TMP117_ApiStatus_t (*ReadTemperatureAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_ReadTemperatureAsync() */
+	Drv_TMP117_ApiStatus_t (*ReadRegisterAsync)(Tmp117_Handle_t *handle, uint8_t reg); /**< @see Drv_TMP117_ReadRegisterAsync() */
+	Drv_TMP117_ApiStatus_t (*WriteRegisterAsync)(Tmp117_Handle_t *handle, uint8_t reg, uint16_t value); /**< @see Drv_TMP117_WriteRegisterAsync() */
+	Drv_TMP117_ApiStatus_t (*SetMode)(Tmp117_Handle_t *handle, Tmp117_ConversionMode_t mode); /**< @see Drv_TMP117_SetMode() */
+	Drv_TMP117_ApiStatus_t (*SetAveraging)(Tmp117_Handle_t *handle, Tmp117_Averaging_t avg); /**< @see Drv_TMP117_SetAveraging() */
+	Drv_TMP117_ApiStatus_t (*SetConversionCycle)(Tmp117_Handle_t *handle, Tmp117_ConversionCycle_t cycle); /**< @see Drv_TMP117_SetConversionCycle() */
+	Drv_TMP117_ApiStatus_t (*SetAlertConfig)(Tmp117_Handle_t *handle, Tmp117_AlertMode_t mode, Tmp117_AlertPolarity_t polarity, Tmp117_AlertPinMode_t pin_mode); /**< @see Drv_TMP117_SetAlertConfig() */
+	Drv_TMP117_ApiStatus_t (*SetHighLimit)(Tmp117_Handle_t *handle, float temp_c); /**< @see Drv_TMP117_SetHighLimit() */
+	Drv_TMP117_ApiStatus_t (*SetLowLimit)(Tmp117_Handle_t *handle, float temp_c); /**< @see Drv_TMP117_SetLowLimit() */
+	Drv_TMP117_ApiStatus_t (*SetTemperatureOffset)(Tmp117_Handle_t *handle, float temp_c); /**< @see Drv_TMP117_SetTemperatureOffset() */
+	Drv_TMP117_ApiStatus_t (*SetEepromUnlock)(Tmp117_Handle_t *handle, bool unlocked); /**< @see Drv_TMP117_SetEepromUnlock() */
+	Drv_TMP117_ApiStatus_t (*WriteEepromAsync)(Tmp117_Handle_t *handle, uint8_t eeprom_index, uint16_t value); /**< @see Drv_TMP117_WriteEepromAsync() */
+	Drv_TMP117_ApiStatus_t (*SoftResetAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_SoftResetAsync() */
+	Drv_TMP117_ApiStatus_t (*GeneralCallResetAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GeneralCallResetAsync() */
+	Drv_TMP117_ApiStatus_t (*AlertResponseAsync)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_AlertResponseAsync() */
+	Tmp117_Status_t (*GetStatus)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetStatus() */
+	Tmp117_WaitState_t (*GetWaitState)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetWaitState() */
+	uint32_t (*GetLastError)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetLastError() */
+	bool (*IsReady)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_IsReady() */
+	void (*Process)(Tmp117_Handle_t *handle); /**< @see Drv_TMP117_Process() */
+	float (*GetTemperatureC)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetTemperatureC() */
+	uint16_t (*GetRegisterShadow)(const Tmp117_Handle_t *handle, uint8_t reg); /**< @see Drv_TMP117_GetRegisterShadow() */
+	bool (*IsDataReady)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_IsDataReady() */
+	bool (*IsEepromBusy)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_IsEepromBusy() */
+	uint8_t (*GetAlertResponseByte)(const Tmp117_Handle_t *handle); /**< @see Drv_TMP117_GetAlertResponseByte() */
 } Tmp117_Interface_t;
 
 /** @brief Singleton TMP117 interface instance. */
@@ -656,7 +704,8 @@ Drv_TMP117_ApiStatus_t Drv_TMP117_AlertResponseAsync(Tmp117_Handle_t *handle);
 
 /**
  * @brief Get the current driver status.
- * @details Safe to call from any context; reads a single volatile enum.
+ * @details Safe to call from any context; reads a single status enum that
+ *          may be updated asynchronously by callbacks.
  *          Intended to be polled directly from an application state machine.
  * @param[in] handle Driver instance.
  * @return Current public driver status, or `TMP117_STATUS_UNINIT` for a null handle.

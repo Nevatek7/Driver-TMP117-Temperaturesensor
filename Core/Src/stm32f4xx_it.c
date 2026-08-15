@@ -41,6 +41,10 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN PV */
+volatile uint32_t gHardFault_HFSR = 0U;
+volatile uint32_t gHardFault_CFSR = 0U;
+volatile uint32_t gHardFault_MMAR = 0U;
+volatile uint32_t gHardFault_BFAR = 0U;
 
 /* USER CODE END PV */
 
@@ -84,6 +88,10 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
+  gHardFault_HFSR = SCB->HFSR;
+  gHardFault_CFSR = SCB->CFSR;
+  gHardFault_MMAR = SCB->MMFAR;
+  gHardFault_BFAR = SCB->BFAR;
 
   /* USER CODE END HardFault_IRQn 0 */
   while (1)

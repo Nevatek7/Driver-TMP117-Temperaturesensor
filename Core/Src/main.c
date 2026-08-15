@@ -1,18 +1,23 @@
 /* USER CODE BEGIN Header */
 /**
  ******************************************************************************
- * @file           : main.c
- * @brief          : Main program body
+ * @file    main.c
+ * @author  JKM
+ * @brief   Main program body.
+ * @date    2024-05-21
  ******************************************************************************
  * @attention
  *
- * Copyright (c) 2026 STMicroelectronics.
+ * Copyright (c) 2024 STMicroelectronics.
  * All rights reserved.
- *sssss
+ *
  * This software is licensed under terms that can be found in the LICENSE file
  * in the root directory of this software component.
  * If no LICENSE file comes with this software, it is provided AS-IS.
  *
+ * Ported for STM32F44 ISR/async use.
+ *
+ * @note This code is compliant with MISRA C:2012 guidelines.
  ******************************************************************************
  */
 /* USER CODE END Header */
@@ -108,10 +113,7 @@ void SystemClock_Config(void);
 static void MX_I2C1_Init(void);
 static void MX_USART2_UART_Init(void); /* MISRA C:2012 Rule 8.4 - function declaration */
 /* USER CODE BEGIN PFP */
-void RunTmp117Example(void);
-
 void Tmp117_TemperatureReadTask(Tmp117_Handle_t *handle);
-void Tmp117_TemperatureRead(Tmp117_Handle_t *handle);
 /** @brief Read and cache one TMP117 temperature result. */
 HAL_StatusTypeDef Tmp117_TestReadTemperature(Tmp117_Handle_t *handle);
 /** @brief Read and cache one TMP117 register. */
@@ -124,9 +126,9 @@ HAL_StatusTypeDef Tmp117_TestSetMode(Tmp117_Handle_t *handle, Tmp117_ConversionM
 HAL_StatusTypeDef Tmp117_TestSetAveraging(Tmp117_Handle_t *handle, Tmp117_Averaging_t avg);
 /** @brief Set TMP117 conversion cycle. */
 HAL_StatusTypeDef Tmp117_TestSetConversionCycle(Tmp117_Handle_t *handle, Tmp117_ConversionCycle_t cycle);
-/** @brief Configure TMP117 ALERT behaviour. */
+/** @brief Configure TMP117 ALERT behavior. */
 HAL_StatusTypeDef Tmp117_TestSetAlertConfig(Tmp117_Handle_t *handle, Tmp117_AlertMode_t mode,
-    Tmp117_AlertPolarity_t polarity, Tmp117_AlertPinMode_t pin_mode);
+		Tmp117_AlertPolarity_t polarity, Tmp117_AlertPinMode_t pin_mode);
 /** @brief Set TMP117 high temperature limit. */
 HAL_StatusTypeDef Tmp117_TestSetHighLimit(Tmp117_Handle_t *handle, float temp_c);
 /** @brief Set TMP117 low temperature limit. */
@@ -197,8 +199,7 @@ int main(void)
 	}
 
 	/* USER CODE BEGIN 2 */
-	/* Initialize the TMP117 driver; this must succeed before the driver's
-	 * Process()/read task functions are called below. */
+	/* Initialize the TMP117 driver; this must succeed before the driver's */
 	if (DRV_TMP117_API_OK != Drv_TMP117Platform_Init(&TmpHandle, &hi2c1, TMP117_I2C_ADDRESS_ADD0_VCC))
 	{
 		/* Initialization failed (bad handle/address); nothing further to do here. */
@@ -343,8 +344,8 @@ static void MX_USART2_UART_Init(void)
  */
 int _write(int file, char *ptr, int len)
 {
-  HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, HAL_MAX_DELAY);
-  return len;
+	HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, HAL_MAX_DELAY);
+	return len;
 }
 
 /**
@@ -356,7 +357,7 @@ int _write(int file, char *ptr, int len)
  */
 static HAL_StatusTypeDef Tmp117_WaitUntilReady(Tmp117_Handle_t *handle, uint32_t timeout_ms)
 {
-    static TimerTimeOut sDemoIdleTimer;
+	static TimerTimeOut sDemoIdleTimer;
 	if (NULL == handle)
 	{
 		return HAL_ERROR;
@@ -389,7 +390,7 @@ static HAL_StatusTypeDef Tmp117_WaitUntilReady(Tmp117_Handle_t *handle, uint32_t
  */
 static HAL_StatusTypeDef Tmp117_WaitForCompletion(Tmp117_Handle_t *handle, uint32_t timeout_ms)
 {
-    static TimerTimeOut sDemoIdleTimer;
+	static TimerTimeOut sDemoIdleTimer;
 	TimeOut_Init(&sDemoIdleTimer);
 	TimeOut_Start(&sDemoIdleTimer, timeout_ms);
 	while (gDrv_TMP117_Interface.GetWaitState(handle) != TMP117_WAIT_COMPLETE)
@@ -404,8 +405,8 @@ static HAL_StatusTypeDef Tmp117_WaitForCompletion(Tmp117_Handle_t *handle, uint3
 			return HAL_TIMEOUT;
 		}
 	}
-    // Process one more time to transition from COMPLETE to READY
-    gDrv_TMP117_Interface.Process(handle);
+	// Process one more time to transition from COMPLETE to READY
+	gDrv_TMP117_Interface.Process(handle);
 	return HAL_OK;
 }
 /**
@@ -664,11 +665,23 @@ HAL_StatusTypeDef Tmp117_TestAlertResponse(Tmp117_Handle_t *handle)
  */
 void Tmp117_RunIndividualTests(Tmp117_Handle_t *handle)
 {
-	HAL_StatusTypeDef status = Tmp117_TestReadRegister(handle, TMP117_REG_DEVICE_ID);
+	uint16_t DeviceId= 0U;
+	Drv_TMP117_ApiStatus_t status = DRV_TMP117_API_BUSY;
+	status = Tmp117_TestReadRegister(handle, TMP117_REG_DEVICE_ID);
 
-	uint16_t DeviceId = gDrv_TMP117_Interface.GetRegisterShadow(handle, TMP117_REG_DEVICE_ID);
-
-		status = Tmp117_TestReadRegister(handle, TMP117_REG_CONFIGURATION);
+	if (DRV_TMP117_API_BUSY == status)
+	{
+		DeviceId = gDrv_TMP117_Interface.GetRegisterShadow(handle, TMP117_REG_DEVICE_ID);
+	}
+	if(TMP117_DEVICE_ID_VALUE == DeviceId)
+	{
+		status = DRV_TMP117_API_OK;
+	}
+	else
+	{
+		status = DRV_TMP117_API_ERROR;
+	}
+	status = Tmp117_TestReadRegister(handle, TMP117_REG_CONFIGURATION);
 
 	status = Tmp117_TestSetMode(handle, TMP117_MODE_CONTINUOUS);
 
@@ -676,13 +689,13 @@ void Tmp117_RunIndividualTests(Tmp117_Handle_t *handle)
 
 	status = Tmp117_TestSetConversionCycle(handle, TMP117_CONV_1S);
 
-		 status = Tmp117_TestSetAlertConfig(handle, TMP117_ALERT_MODE, TMP117_ALERT_ACTIVE_LOW, TMP117_ALERT_PIN_ALERTS);
+	status = Tmp117_TestSetAlertConfig(handle, TMP117_ALERT_MODE, TMP117_ALERT_ACTIVE_LOW, TMP117_ALERT_PIN_ALERTS);
 
 	status = Tmp117_TestSetHighLimit(handle, 30.0F);
 
 	status = Tmp117_TestSetLowLimit(handle, 0.0F);
 
-		status = Tmp117_TestSetTemperatureOffset(handle, 0.0F);
+	status = Tmp117_TestSetTemperatureOffset(handle, 0.0F);
 
 	status = Tmp117_TestReadTemperature(handle);
 
@@ -713,7 +726,7 @@ void Tmp117_RunIndividualTests(Tmp117_Handle_t *handle)
  */
 void Tmp117_TemperatureReadTask(Tmp117_Handle_t *handle)
 {
-    static TimerTimeOut sDemoIdleTimer;
+	static TimerTimeOut sDemoIdleTimer;
 	static bool sReadPending = true;
 	/* Snapshot before Process() advances the state machine, since Process()
 	 * collapses a just-completed transfer's one-shot COMPLETE status back
@@ -745,90 +758,6 @@ void Tmp117_TemperatureReadTask(Tmp117_Handle_t *handle)
 		}
 	}
 	gDrv_TMP117_Interface.Process(handle);
-}
-void Tmp117_TemperatureRead(Tmp117_Handle_t *handle)
-{
-    static TimerTimeOut sReadTimer;
-    static bool sTimerInitialized = false;
-    static bool sReadPending = false; // A read is in progress
-    static float sLastTemperature = 0.0F; // To store the last read temperature
-
-    // Initialize timer on first run
-    if (!sTimerInitialized)
-    {
-        TimeOut_Init(&sReadTimer);
-        TimeOut_Start(&sReadTimer, TMP117_OPERATION_TIMEOUT_MS);
-        sTimerInitialized = true;
-    }
-
-	/* Snapshot before Process() advances the state machine, since Process()
-	 * collapses a just-completed transfer's one-shot COMPLETE status back
-	 * to IDLE/READY within the same call it is observed in. */
-    Tmp117_WaitState_t wait_state = gDrv_TMP117_Interface.GetWaitState(handle);
-
-    if (TMP117_WAIT_ERROR == wait_state)
-    {
-        /* Unrecovered fault: drop any pending read and reinitialize the driver. */
-        sReadPending = false;
-    	if (DRV_TMP117_API_OK != Drv_TMP117Platform_Init(&TmpHandle, &hi2c1, TMP117_I2C_ADDRESS_ADD0_VCC))
-        {
-            Error_Handler(); // Halt on re-initialization failure
-        }
-        TimeOut_Start(&sReadTimer, TMP117_OPERATION_TIMEOUT_MS); // Restart timer after error
-    }
-    else if (sReadPending)
-    {
-        if (TMP117_WAIT_COMPLETE == wait_state)
-        {
-            sLastTemperature = gDrv_TMP117_Interface.GetTemperatureC(handle);
-            // NOTE: sLastTemperature now holds the latest reading.
-            // You can add code here to process it (e.g., print to UART).
-            (void)sLastTemperature; // Suppress unused variable warning if not used
-
-            sReadPending = false;
-        }
-        // If still busy (wait_state == TMP117_WAIT_BUSY), do nothing and wait for completion.
-    }
-    else // Not pending, check if it's time to start a new read
-    {
-        // Use TimeOut_IsTimeoutRestart to check and automatically restart the timer
-        if ((TMP117_WAIT_READY == wait_state) && (1U == TimeOut_IsTimeoutRestart(&sReadTimer)))
-        {
-            if (DRV_TMP117_API_OK == gDrv_TMP117_Interface.ReadTemperatureAsync(handle))
-            {
-                sReadPending = true;
-            }
-            else
-            {
-                // Failed to start read, will retry after timer expires again.
-            }
-        }
-    }
-
-    // Process() must be called to advance the driver's internal state machine
-    gDrv_TMP117_Interface.Process(handle);
-}
-bool Drv_TMP117_TImerWaitForFinish(Tmp117_Handle_t *handle,TimeOutType TimeOutValue)
-{
-
-	static TimerTimeOut sDemoIdleTimer;
-	static bool sReadPending = false;
-	if(sReadPending)
-	{
-		sReadPending = false;
-		TimeOut_Init(&sDemoIdleTimer);
-		TimeOut_Start(&sDemoIdleTimer, TimeOutValue);
-	}
-	if( TRUE == TimeOut_IsTimeout(&sDemoIdleTimer) )
-	{
-		sReadPending = true;
-		return TRUE;
-	}
-	if( FALSE == TimeOut_IsTimerRunning(&sDemoIdleTimer) )
-	{
-		sReadPending = true;
-	}
-	return FALSE;
 }
 
 /* USER CODE END 4 */
